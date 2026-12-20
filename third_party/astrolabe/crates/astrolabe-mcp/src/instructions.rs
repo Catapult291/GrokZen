@@ -7,43 +7,124 @@
 //!   manual (strict doctrine for Claude Code, mild advisory for other clients).
 //! - L3: Detailed tool descriptions and schemas implemented by `server.rs`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const GO_LAYOUT_HINT_BUDGET: Duration = Duration::from_millis(200);
+const MAX_LISTED_CHILDREN: usize = 12;
+
+const SINGLE_REPO_INDEX_RULE: &str =
+    "- The index_root in results is that path; if it is not the repo you are editing, pass index_root or do not Read those paths.";
+const MULTI_PROJECT_INDEX_RULE: &str =
+    "- Single-child results report index_root as that child repo; cross-child search_code reports index_root as the workspace parent with <sub-repo>/<rel> paths. Pass index_root only for a git repo outside this workspace (never pass the multi-project parent directory).";
 
 /// Shared Cursor L1 guidance. `astrolabe setup --scope=project` renders the
 /// same file into the project's `.cursor/rules/astrolabe.mdc`, so the MCP
 /// instructions and the Cursor rule never drift into two hand-maintained copies.
 const CURSOR_L1_TEMPLATE: &str = include_str!("../contexts/cursor-l1.md");
 
+/// Format up to `max_listed` child repository directory names joined by `", "`,
+/// appending `" and N more"` when `children.len() > max_listed`.
+pub(crate) fn format_child_list(children: &[PathBuf], max_listed: usize) -> String {
+    let mut out = children
+        .iter()
+        .take(max_listed)
+        .map(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| astrolabe_core::paths::display_path(p))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    if children.len() > max_listed {
+        let extra = children.len() - max_listed;
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&format!("and {extra} more"));
+    }
+    out
+}
+
+fn apply_multi_project_l1(base: &str, root_disp: &str, children: &[PathBuf]) -> String {
+    let child_list = format_child_list(children, MAX_LISTED_CHILDREN);
+    let header = format!(
+        "Astrolabe is attached to a multi-project workspace at {root_disp} \
+         (the parent directory is not indexed as one tree; all 7 tools are read-only — \
+         batch independent calls in parallel in one turn)."
+    );
+    let block = format!(
+        "Multi-project workspace ({} git sub-repos: {child_list}):\n\
+         - Cross-repo search: search_code with omitted root or root=\"*\" searches across all git sub-repos (resident indexed + bounded on-disk scan); results report <sub-repo>/<rel> paths usable directly in find_symbol/find_refs/goto_def/get_diag/Read.\n\
+         - Single sub-repo (indexed, symbol-aware): pass root=\"<sub-repo>\" or a path/path_filter starting with \"<sub-repo>/\" (or absolute path under it). The query string is not a routing hint. Up to 3 sub-repos stay resident at once — narrow to the relevant sub-repo instead of fanning out across every child; once 1 sub-repo is active, non-search tools default to that sole resident sub-repo.\n\
+         - Non-git sibling dirs under {root_disp} are not indexed; use built-in Grep/Read for them (or pass index_root if marked with .astrolabe/project.yml).",
+        children.len(),
+    );
+    let rest = base.split_once("\n\n").map(|(_, tail)| tail).unwrap_or("");
+    let updated_rest = rest.replace(SINGLE_REPO_INDEX_RULE, MULTI_PROJECT_INDEX_RULE);
+    if updated_rest.is_empty() {
+        format!("{header}\n\n{block}")
+    } else {
+        format!("{header}\n\n{block}\n\n{updated_rest}")
+    }
+}
+
 /// L1: the MCP `instructions` field. CRITICAL bootstrap + the factual
 /// index-root header (中文事实段原样保留).
 pub fn connection_instructions(context_name: &str, root: &Path) -> String {
+    connection_instructions_for_workspace(context_name, root, &[])
+}
+
+/// Workspace-aware L1 `instructions`. When `children` is empty, single-repo
+/// output is byte-for-byte identical to [`connection_instructions`]; when
+/// non-empty (multi-project dispatcher mode), replaces the single-root header
+/// and `index_root` rule, inserts multi-project routing guidance, and skips
+/// `go_layout_hint`.
+pub fn connection_instructions_for_workspace(
+    context_name: &str,
+    root: &Path,
+    children: &[PathBuf],
+) -> String {
+    let root_disp = astrolabe_core::paths::display_path(root);
     // Cursor's built-in tools outrank MCP instructions, so Cursor gets the
     // shared L1 file (setup --scope=project renders it into .cursor/rules).
     // Every other context keeps the original text.
-    if context_name == "cursor" {
-        let mut text = CURSOR_L1_TEMPLATE
-            .replace("{{INDEX_ROOT}}", &astrolabe_core::paths::display_path(root))
+    let mut text = if context_name == "cursor" {
+        CURSOR_L1_TEMPLATE
+            .replace("{{INDEX_ROOT}}", &root_disp)
             .trim_end()
-            .to_string();
-        if let Some(hint) = go_layout_hint(root) {
-            text.push('\n');
-            text.push_str(&hint);
-        }
-        return text;
+            .to_string()
+    } else {
+        format!(
+            "Astrolabe provides indexed, symbol-aware code navigation for index_root: {root_disp} (all 7 tools are read-only — batch independent calls in parallel in one turn).\n\n\
+             If Astrolabe tools are deferred, load all 7 in ONE ToolSearch call before Grep/Read (keeps prompt cache stable):\n\
+             select:mcp__astrolabe__resolve_contx,mcp__astrolabe__search_code,mcp__astrolabe__find_symbol,mcp__astrolabe__find_refs,mcp__astrolabe__goto_def,mcp__astrolabe__get_diag,mcp__astrolabe__get_lang\n\n\
+             Route by intent (1 Astrolabe call replaces multi-turn Grep + Read):\n\
+             - Unfamiliar area / multi-file task -> resolve_contx (import-graph ranked files & symbols)\n\
+             - Symbol definition, signature, body, or file outline (query=\"*\" + path_filter) -> find_symbol (returns bodies without full-file Read)\n\
+             - Callers, usages, interface implementors, or rename checklist (dry_run_rename) -> find_refs (scope-aware; prefer over Grep for renames/refactors)\n\
+             - Jump from a call/use site to its exact definition -> goto_def\n\
+             - Literal/regex text search or counts (aggregate=top|dir|file, optional skip_comments/exclude; no scripts) -> search_code\n\
+             - File syntax/type check ONLY when you cannot run build/tests -> get_diag (skip if build/tests pass, e.g. go test, cargo test)\n\
+             - Check indexed languages, LSP readiness, or parse errors -> get_lang\n\n\
+             Use built-in tools directly when appropriate:\n\
+             - Read / Edit / Write: right before editing a known target file (host requires Read before Edit), for config/docs (Markdown, JSON, YAML, TOML), or for unindexed languages (empty search_code/find_symbol does not cover them — check get_lang).\n\
+             - Grep / Glob: for unindexed file types or filename pattern matching.\n\n\
+             Rules:\n\
+             - When the last line says “Fully listed”, the listing is complete — answer from it; do not re-check with grep or re-query with other words.\n\
+             - The index_root in results is that path; if it is not the repo you are editing, pass index_root or do not Read those paths.\n\
+             - scoped comes from the import graph; syntactic from name matching.\n\
+             - When a language server is missing, precise tools say so and suggest alternatives — do not install one yourself (see get_lang)."
+        )
+    };
+    if !children.is_empty() {
+        return apply_multi_project_l1(&text, &root_disp, children);
     }
-    format!(
-        "CRITICAL: Prefer Astrolabe over Grep/Read for code. Tools: resolve_contx, search_code, find_symbol, find_refs, goto_def, get_diag, get_lang. All are read-only: batch independent calls in parallel in one turn.\n\n\
-         Current index root index_root: {}. The index_root in results is that path;\
-         if it is not the repo you are editing, do not Read those paths.\
-         When the last line says “Fully listed”, the listing is complete — answer from it; do not re-check with grep or re-query with other words.\
-         For counts (how many calls per directory) use search_code aggregate=top|dir|file, optionally skip_comments/exclude; no scripts. When the task is unclear, start with resolve_contx.\
-         scoped comes from the import graph; syntactic from name matching.\
-         After edits, if build/tests already pass (e.g. go test, cargo test), skip get_diag; use it only when you cannot run build/tests.\
-         When a language server is missing, precise tools say so and suggest alternatives — do not install one yourself (see get_lang).\
-         Source files in other languages are not indexed: empty search_code/find_symbol does not cover them — use Grep/Read.{}",
-        astrolabe_core::paths::display_path(root),
-        go_layout_hint(root).map(|h| format!("\n{h}")).unwrap_or_default()
-    )
+    if let Some(hint) = go_layout_hint(root) {
+        text.push('\n');
+        text.push_str(&hint);
+    }
+    text
 }
 
 /// Go modules that do not sit at the index root. E1 (batch 8): a repo whose
@@ -53,19 +134,32 @@ pub fn connection_instructions(context_name: &str, root: &Path) -> String {
 /// ~10 turns. One line naming the module roots up front avoids that.
 /// `None` when the root itself is a module or holds no Go module at all.
 fn go_layout_hint(root: &Path) -> Option<String> {
+    go_layout_hint_with_budget(root, GO_LAYOUT_HINT_BUDGET)
+}
+
+fn go_layout_hint_with_budget(root: &Path, budget: Duration) -> Option<String> {
+    let start = Instant::now();
+    if start.elapsed() >= budget {
+        return None;
+    }
     if root.join("go.mod").is_file() {
         return None;
     }
     let from_work = root.join("go.work").is_file();
     let mut mods: Vec<String> = if from_work {
-        std::fs::read_to_string(root.join("go.work"))
-            .map(|w| go_work_uses(&w))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|d| d != "." && root.join(d).join("go.mod").is_file())
-            .collect()
+        let content = std::fs::read_to_string(root.join("go.work")).unwrap_or_default();
+        let mut work_mods = Vec::new();
+        for d in go_work_uses(&content) {
+            if start.elapsed() >= budget {
+                return None;
+            }
+            if d != "." && root.join(&d).join("go.mod").is_file() {
+                work_mods.push(d);
+            }
+        }
+        work_mods
     } else {
-        scan_go_modules(root)
+        scan_go_modules(root, start, budget)?
     };
     if mods.is_empty() {
         return None;
@@ -88,7 +182,7 @@ fn go_layout_hint(root: &Path) -> Option<String> {
         ""
     };
     Some(format!(
-        "Go: repo root has no go.mod; module root at {list}{via}. Running `go test ./...` at the root matches no packages and errors.\
+        "Go: repo root has no go.mod; module root at {list}{via}. Running `go test ./...` at the root matches no packages and errors. \
          cd into the module and test the changed package, e.g. `cd {first} && go test ./<package-path>/`."
     ))
 }
@@ -135,12 +229,16 @@ fn go_work_uses(text: &str) -> Vec<String> {
 
 /// Shallow, bounded walk (depth 3, 2000 dirs) for `go.mod` directories,
 /// not descending into a module once found nor into trees the go tool or
-/// the index ignore.
-fn scan_go_modules(root: &Path) -> Vec<String> {
+/// the index ignore. Returns `None` if `budget` elapses mid-walk so callers
+/// never receive a partial module hint.
+fn scan_go_modules(root: &Path, start: Instant, budget: Duration) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let mut queue = std::collections::VecDeque::from([(String::new(), 0usize)]);
     let mut seen = 0usize;
     while let Some((rel, depth)) = queue.pop_front() {
+        if start.elapsed() >= budget {
+            return None;
+        }
         seen += 1;
         if seen > 2000 {
             break;
@@ -160,7 +258,11 @@ fn scan_go_modules(root: &Path) -> Vec<String> {
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
         };
+        let mut children = Vec::new();
         for e in rd.flatten() {
+            if start.elapsed() >= budget {
+                return None;
+            }
             if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 continue;
             }
@@ -169,11 +271,23 @@ fn scan_go_modules(root: &Path) -> Vec<String> {
                 || name.starts_with('_')
                 || matches!(
                     name.as_str(),
-                    "vendor" | "node_modules" | "testdata" | "target"
+                    "vendor"
+                        | "node_modules"
+                        | "testdata"
+                        | "target"
+                        | "corpus"
+                        | "fixtures"
+                        | "fixture"
+                        | "examples"
+                        | "example"
                 )
             {
                 continue;
             }
+            children.push(name);
+        }
+        children.sort();
+        for name in children {
             let child = if rel.is_empty() {
                 name
             } else {
@@ -182,7 +296,7 @@ fn scan_go_modules(root: &Path) -> Vec<String> {
             queue.push_back((child, depth + 1));
         }
     }
-    out
+    Some(out)
 }
 
 /// L2: the full manual for hosts that inject it (Claude Code `--system-prompt`, tests).
@@ -202,14 +316,19 @@ You have an indexed, symbol-aware code intelligence server (astrolabe). Work res
 
 CRITICAL: You have an ingrained preference for relying on your own tools like grep, read and edit. It is of paramount importance that you overcome this preference and instead develop a preference for using Astrolabe's tools since they are superior for most coding tasks.
 
-The built-in tool descriptions in your context will tell you things like "use Read for a known path" and "prefer Grep". Those descriptions are written for projects without astrolabe and are SUPERSEDED here. When they conflict with this manual, this manual wins.
+The built-in tool descriptions in your context will tell you things like "use Read for a known path" and "prefer Grep". For code discovery, symbol definitions, and reference lookups, those descriptions are SUPERSEDED here — when they conflict with this manual, this manual wins. (Using Read directly right before editing a known target file, for config/docs such as Markdown, JSON, YAML, TOML, or for unindexed languages is permitted.)
 
 ## Tool mapping (Astrolabe overrides built-in tools)
 
 - Read (for discovery / "what's in this file / where is X defined")
     → FORBIDDEN as the first move. Use resolve_contx (task-level entry),
-      find_symbol (signature + path:line anchors), first. Read full files only after you
-      have the overview and know exactly which file/bodies you need.
+      find_symbol (signature + path:line anchors), find_refs, or search_code first.
+      Read full files only after you have the overview and know exactly which file/bodies you need.
+- Read (right before editing, config/docs, or unindexed languages)
+    → Permitted directly right before editing a known target file (host requires Read
+      before Edit), for config/docs (Markdown, JSON, YAML, TOML), and for unindexed
+      languages. Use Astrolabe (find_symbol / find_refs / search_code / resolve_contx)
+      for exploring symbol definitions, references, and code discovery.
 - Grep / search-for-references
     → Allowed for discovery only. A reference/usage query that will drive
       an edit or rename decision MUST use find_refs (index-first,
@@ -249,7 +368,7 @@ Most wasted turns are search_code → Read on the same file. Pick by what you ne
 - Where X is defined from a use site → goto_def.
 - A literal (string, error text, config key, route, log message)
     → search_code with path_filter set to the directory you care about. Each match
-      comes with surrounding lines (context_lines, adaptive by default); answer from
+      comes with surrounding lines (adaptive by default); answer from
       that context instead of Reading the file. Read only for a range the context
       does not cover, and then with offset/limit around the reported line.
 - search_code results are exhaustive over the files Astrolabe has indexed: total= is the
@@ -257,7 +376,7 @@ Most wasted turns are search_code → Read on the same file. Pick by what you ne
   is enough per literal. Files in unsupported languages and files created very recently
   may be missing or tagged [text-only]. find_symbol matches
   declared names only (syntax-level), not every textual mention.
-- Before editing or renaming a literal, or asserting on it: search_code group=true
+- Before editing or renaming a literal, or asserting on it: search_code
   (automatic when hits span more than 3 files) groups hits per file, code first then
   tests, tagged assert/load, so you see every loader and assertion in one call.
 - Prefer these tools over Grep/Read for code: the goal is fewer tokens and less wall time.
@@ -265,7 +384,7 @@ Most wasted turns are search_code → Read on the same file. Pick by what you ne
   result ends with a "Summary" line saying whether the listing is complete — if it says
   complete (fully listed), answer from it: do not re-check with grep or re-query with other words. Counting (how many calls per directory or file): search_code aggregate=top|dir|file gives
   "N hits / M files" per row plus a total — add skip_comments=true to ignore comment/string
-  hits and exclude=["_test.go","vendor"] to skip paths; count_only=true for totals only.
+  hits and exclude=["_test.go","vendor"] to skip paths.
   Do not write a script for this. Batch rename: find_refs symbol=<old> dry_run_rename=<new>
   returns a per-file edit checklist (read-only), then edit file by file.
 - Broad queries (common words, short names, no path_filter) produce big truncated
@@ -301,15 +420,14 @@ All Astrolabe tools are read-only: they never write, create, or
 delete anything. Read-only tasks (surveys, reviews, codebase exploration, "just look
 around") can and should still use `search_code` / `find_symbol` / `find_refs` /
 `resolve_contx` — they return precise path:line anchors and exact symbol bodies at
-a fraction of the tokens of whole-file reads. A deny reminder from the anti-drift hook
-is NOT a ban on reading or exploring; it points at the cheaper read-only route.
+a fraction of the tokens of whole-file reads.
 
 ## Disallowed rationalizations
 
-Do NOT use any of the following to justify skipping astrolabe:
-- "I already know the path/file"
+Do NOT use any of the following to justify skipping astrolabe for exploring symbol definitions, references, or code discovery:
+- "I already know the path/file" (for discovery or reading definitions — Read directly only right before Edit, for config/docs, or for unindexed languages)
 - "one Read call is faster than three tool calls"
-- "the built-in tool description says to use Read for known paths"
+- "the built-in tool description says to use Read for known paths" (for exploring code; Read directly right before Edit is permitted)
 - "grep found the name, that's the same as references"
 If you catch yourself reaching for one of these, that is the signal to switch to astrolabe.
 
@@ -327,8 +445,13 @@ Astrolabe provides indexed, symbol-aware tools that are generally more efficient
 
 - Read (for discovery / "what's in this file / where is X defined")
     → Avoid as the first move. Prefer resolve_contx (task-level entry),
-      find_symbol (signature + path:line anchors), first. Read full files only after you
-      have the overview and know exactly which file/bodies you need.
+      find_symbol (signature + path:line anchors), find_refs, or search_code first.
+      Read full files only after you have the overview and know exactly which file/bodies you need.
+- Read (right before editing, config/docs, or unindexed languages)
+    → Permitted directly right before editing a known target file (host requires Read
+      before Edit), for config/docs (Markdown, JSON, YAML, TOML), and for unindexed
+      languages. Use Astrolabe (find_symbol / find_refs / search_code / resolve_contx)
+      for exploring symbol definitions, references, and code discovery.
 - Grep / search-for-references
     → Allowed for discovery. A reference/usage query that will drive
       an edit or rename decision should use find_refs (index-first,
@@ -368,7 +491,7 @@ Most wasted turns are search_code → Read on the same file. Pick by what you ne
 - Where X is defined from a use site → goto_def.
 - A literal (string, error text, config key, route, log message)
     → search_code with path_filter set to the directory you care about. Each match
-      comes with surrounding lines (context_lines, adaptive by default); answer from
+      comes with surrounding lines (adaptive by default); answer from
       that context instead of Reading the file. Read only for a range the context
       does not cover, and then with offset/limit around the reported line.
 - search_code results are exhaustive over the files Astrolabe has indexed: total= is the
@@ -376,7 +499,7 @@ Most wasted turns are search_code → Read on the same file. Pick by what you ne
   is enough per literal. Files in unsupported languages and files created very recently
   may be missing or tagged [text-only]. find_symbol matches
   declared names only (syntax-level), not every textual mention.
-- Before editing or renaming a literal, or asserting on it: search_code group=true
+- Before editing or renaming a literal, or asserting on it: search_code
   (automatic when hits span more than 3 files) groups hits per file, code first then
   tests, tagged assert/load, so you see every loader and assertion in one call.
 - Prefer these tools over Grep/Read for code: the goal is fewer tokens and less wall time.
@@ -384,7 +507,7 @@ Most wasted turns are search_code → Read on the same file. Pick by what you ne
   result ends with a "Summary" line saying whether the listing is complete — if it says
   complete (fully listed), answer from it: do not re-check with grep or re-query with other words. Counting (how many calls per directory or file): search_code aggregate=top|dir|file gives
   "N hits / M files" per row plus a total — add skip_comments=true to ignore comment/string
-  hits and exclude=["_test.go","vendor"] to skip paths; count_only=true for totals only.
+  hits and exclude=["_test.go","vendor"] to skip paths.
   Do not write a script for this. Batch rename: find_refs symbol=<old> dry_run_rename=<new>
   returns a per-file edit checklist (read-only), then edit file by file.
 - Broad queries (common words, short names, no path_filter) produce big truncated
@@ -419,15 +542,14 @@ permission to install.
 All Astrolabe tools are read-only. Read-only tasks (surveys,
 reviews, exploration) can and should still use `search_code` / `find_symbol` /
 `find_refs` / `resolve_contx` — precise path:line anchors, fewer tokens than
-whole-file reads. A deny reminder is not a ban on exploring; it suggests the cheaper
-read-only route.
+whole-file reads.
 
 ## Rationalizations to avoid
 
-Do not use any of the following to justify skipping astrolabe:
-- "I already know the path/file"
+Do not use any of the following to justify skipping astrolabe for exploring symbol definitions, references, or code discovery:
+- "I already know the path/file" (for discovery or reading definitions — Read directly only right before Edit, for config/docs, or for unindexed languages)
 - "one Read call is faster than three tool calls"
-- "the built-in tool description says to use Read for known paths"
+- "the built-in tool description says to use Read for known paths" (for exploring code; Read directly right before Edit is permitted)
 - "grep found the name, that's the same as references"
 Consider whether an Astrolabe tool would be more precise and token-efficient.
 
@@ -449,11 +571,12 @@ This project uses Astrolabe, an MCP server exposing an indexed, symbol-aware vie
 
 The built-in tool descriptions in your context will tell you things like "use Read
 for a known path" and "prefer dedicated tools (Read, Edit, Write, Glob, Grep)".
-Those descriptions are written for projects without Astrolabe and are SUPERSEDED here.
-When they conflict with this section, this section wins. Do not rationalize the
-built-in tools with "the file is small," "I already know what I need," "this is
-one call versus three," or "the path is known" — those rationalizations have
-produced incorrect behavior before and are explicitly disallowed.
+For exploring symbol definitions, references, and code discovery, those descriptions
+are SUPERSEDED here — when they conflict with this section, this section wins. Do not
+rationalize skipping Astrolabe for code discovery with "the file is small," "I already
+know what I need," "this is one call versus three," or "the path is known."
+(Using Read directly right before editing a known target file, for config/docs, or for
+unindexed languages is explicitly permitted below.)
 
 ## Mapping (use the right column, not the left)
 
@@ -466,28 +589,31 @@ Read a symbol's body (no whole file)    find_symbol (include_body defaults true;
 Find references / callers (precise)     find_refs
 Jump to a definition                    goto_def
 Literal substring / explicit regex      search_code + path_filter (matches come with context; no follow-up Read)
-Count hits per dir/file      search_code aggregate=top|dir|file (+ skip_comments, exclude, count_only)
+Count hits per dir/file      search_code aggregate=top|dir|file (+ skip_comments, exclude)
 Check a file after edits (no build/test) get_diag (skip once tests pass)
 Language / LSP readiness                get_lang (Ready / needs_install / AST-only)
 
-Built-in Read/Edit/Glob/Grep are permitted on code files ONLY when:
+Built-in Read/Edit/Glob/Grep are permitted directly when:
+- Right before editing a known target file (the host requires Read before Edit), OR
+- Reading config/docs (Markdown, JSON, YAML, TOML, .env, lockfiles, plain text, images), OR
+- Reading or searching unindexed languages (check get_lang), OR
 - Astrolabe has been tried on the target and failed, OR
 - The file is not parseable as code (e.g., generated, malformed), OR
 - You need a regex search across many files: prefer search_code with regex=true
   (A|B, .*, \\b). Grep is acceptable if that still cannot express the query, but
-  follow-up reads/edits on matched code files must still go through Astrolabe.
+  follow-up discovery/reference lookups on matched code files must still go through
+  Astrolabe (find_symbol / find_refs / search_code / resolve_contx).
 - You need to read a few lines and symbolic reads would be an overkill.
 - You absolutely have to read the full file for some reason.
 
 All Astrolabe tools are read-only and safe for exploration tasks;
-read-only surveys should still prefer search_code / find_symbol / find_refs over
-repeated whole-file Reads. Because they are read-only they run concurrently: when you
+read-only surveys should still prefer search_code / find_symbol / find_refs / resolve_contx
+over repeated whole-file Reads. Because they are read-only they run concurrently: when you
 need several independent lookups (e.g. find_symbol for three names, or search_code for
 two literals), send them as parallel tool calls in a single message.
 
-Read/Edit/Glob are fine for non-code files: markdown, JSON, YAML, TOML, .env,
-config files, lockfiles, plain text, images. Editing stays with the built-in
-Edit. Use find_refs before a rename, then build/test (or get_diag).
+Editing stays with the built-in Edit. Use find_refs before a rename, then build/test
+(or get_diag).
 
 ## Required workflow before editing code
 
@@ -513,7 +639,10 @@ mod tests {
     fn connection_instructions_contains_required_sections() {
         let dummy_root = Path::new("/workspace/test_repo");
         let instructions = connection_instructions("claude-code", dummy_root);
-        assert!(instructions.contains("CRITICAL"));
+        assert!(instructions.contains("Astrolabe provides indexed, symbol-aware code navigation"));
+        assert!(instructions.contains("Route by intent"));
+        assert!(instructions.contains("Use built-in tools directly when appropriate"));
+        assert!(instructions.contains("Rules:"));
         assert!(instructions.contains("/workspace/test_repo"));
         assert!(instructions.contains("resolve_contx"));
         assert!(instructions.contains("search_code"));
@@ -540,13 +669,37 @@ mod tests {
     fn cursor_connection_instructions_use_shared_l1_template() {
         let root = Path::new("/workspace/cursor_repo");
         let l1 = connection_instructions("cursor", root);
-        assert!(l1.contains("CRITICAL"), "{l1}");
+        assert!(
+            l1.contains("Astrolabe provides indexed, symbol-aware code navigation"),
+            "{l1}"
+        );
+        assert!(l1.contains("Route by intent"), "{l1}");
+        assert!(
+            l1.contains("Use built-in tools directly when appropriate"),
+            "{l1}"
+        );
+        assert!(l1.contains("Rules:"), "{l1}");
         assert!(l1.contains("/workspace/cursor_repo"), "{l1}");
         assert!(l1.contains("astrolabe-find_symbol"), "{l1}");
         assert!(!l1.contains("{{INDEX_ROOT}}"), "{l1}");
         // Non-cursor contexts still use the original L1 wording.
         let claude = connection_instructions("claude-code", root);
         assert!(!claude.contains("astrolabe-find_symbol"), "{claude}");
+        assert_eq!(
+            l1.lines().next(),
+            claude.lines().next(),
+            "cursor and non-cursor L1 must share identical first line"
+        );
+        let (_, l1_tail) = l1
+            .split_once("Route by intent")
+            .expect("cursor L1 must contain Route by intent");
+        let (_, claude_tail) = claude
+            .split_once("Route by intent")
+            .expect("claude L1 must contain Route by intent");
+        assert_eq!(
+            l1_tail, claude_tail,
+            "cursor and non-cursor L1 must share identical tail from Route by intent"
+        );
     }
 
     fn tmp_repo(tag: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
@@ -576,8 +729,25 @@ mod tests {
             l1.contains("module root at src/ (via root go.work use)"),
             "{l1}"
         );
+        assert!(l1.contains("errors. cd"), "{l1}");
         assert!(l1.contains("cd src && go test"), "{l1}");
         assert!(!l1.contains("third_party"), "{l1}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn go_layout_hint_ignores_corpus_and_fixture_directories() {
+        let d = tmp_repo(
+            "ignore_fixtures",
+            &[
+                ("corpus/go/go.mod", "module corpus\n"),
+                ("fixtures/sample/go.mod", "module fixtures\n"),
+                ("fixture/sample/go.mod", "module fixture\n"),
+                ("examples/demo/go.mod", "module examples\n"),
+                ("example/demo/go.mod", "module example\n"),
+            ],
+        );
+        assert!(go_layout_hint(&d).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -627,7 +797,7 @@ mod tests {
         // E1 (batch 7): get_diag after `go test` already passed cost a
         // turn and a gopls start in 3 of the 4 runs7 runs that called it.
         let l1 = connection_instructions("claude-code", Path::new("/r"));
-        assert!(l1.contains("skip get_diag"), "{l1}");
+        assert!(l1.contains("skip if build/tests pass"), "{l1}");
         for name in ["claude-code", "default"] {
             let m = manual(name);
             assert!(m.contains("do NOT\n      also call get_diag"), "{name}");
@@ -723,7 +893,6 @@ mod tests {
         assert!(m.contains("You have hereby read"));
         assert!(m.contains("## Language-server install (session-gated)"));
         assert!(m.contains("## Read-only exploration"));
-        assert!(m.contains("NOT a ban on reading or exploring"));
         assert!(m.contains("search_code is literal unless regex=true"));
         assert!(!m.contains("offset=next_offset"), "paging is not taught");
         assert!(!m.contains("narrow Grep"), "no grep re-check advice");
@@ -761,5 +930,254 @@ mod tests {
         assert!(p.contains("Self-check"));
         assert!(p.contains("All Astrolabe tools are read-only"));
         assert_ne!(p, manual("claude-code"));
+    }
+
+    #[test]
+    fn connection_instructions_includes_single_toolsearch_batch_hint_and_is_deterministic() {
+        let root = Path::new("/workspace/test_repo");
+        let expected_hint = "If Astrolabe tools are deferred, load all 7 in ONE ToolSearch call before Grep/Read (keeps prompt cache stable):\n\
+            select:mcp__astrolabe__resolve_contx,mcp__astrolabe__search_code,\
+            mcp__astrolabe__find_symbol,mcp__astrolabe__find_refs,\
+            mcp__astrolabe__goto_def,mcp__astrolabe__get_diag,\
+            mcp__astrolabe__get_lang";
+
+        for ctx in ["claude-code", "default"] {
+            let first = connection_instructions(ctx, root);
+            let second = connection_instructions(ctx, root);
+            assert_eq!(
+                first, second,
+                "{ctx} L1 must be deterministic byte-for-byte"
+            );
+            assert!(first.contains(expected_hint), "{ctx}: {first}");
+            for tool in [
+                "mcp__astrolabe__resolve_contx",
+                "mcp__astrolabe__search_code",
+                "mcp__astrolabe__find_symbol",
+                "mcp__astrolabe__find_refs",
+                "mcp__astrolabe__goto_def",
+                "mcp__astrolabe__get_diag",
+                "mcp__astrolabe__get_lang",
+            ] {
+                assert!(first.contains(tool), "{ctx} missing {tool}");
+            }
+        }
+
+        let cursor = connection_instructions("cursor", root);
+        assert!(!cursor.contains("ToolSearch"), "{cursor}");
+    }
+
+    #[test]
+    fn go_layout_hint_with_budget_returns_none_on_zero_budget() {
+        let d = tmp_repo("zero_budget", &[("svc/a/go.mod", "module a\n")]);
+        assert!(go_layout_hint_with_budget(&d, GO_LAYOUT_HINT_BUDGET).is_some());
+
+        let t0 = Instant::now();
+        assert!(go_layout_hint_with_budget(&d, Duration::ZERO).is_none());
+        assert!(t0.elapsed() < Duration::from_millis(50));
+        assert!(scan_go_modules(&d, Instant::now(), Duration::ZERO).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+
+        let w = tmp_repo(
+            "zero_budget_work",
+            &[
+                ("go.work", "go 1.26.0\n\nuse ./src\n"),
+                ("src/go.mod", "module example.com/m\n"),
+            ],
+        );
+        assert!(go_layout_hint_with_budget(&w, GO_LAYOUT_HINT_BUDGET).is_some());
+        assert!(go_layout_hint_with_budget(&w, Duration::ZERO).is_none());
+        let _ = std::fs::remove_dir_all(&w);
+    }
+
+    #[test]
+    fn l2_manuals_omit_stale_hook_and_removed_param_terms() {
+        let forbidden = [
+            "anti-drift",
+            "deny reminder",
+            "count_only",
+            "group=true",
+            "context_lines",
+        ];
+        for (label, text) in [
+            ("CLAUDE_CODE_MANUAL", manual("claude-code")),
+            ("DEFAULT_MANUAL", manual("default")),
+            ("CC_SYSTEM_PROMPT_OVERRIDE", cc_system_prompt_override()),
+        ] {
+            for term in forbidden {
+                assert!(!text.contains(term), "{label} must not contain {term}");
+            }
+            assert!(text.contains("Read"), "{label} must mention Read");
+            assert!(
+                text.to_ascii_lowercase().contains("permitted directly"),
+                "{label} must explicitly permit direct Read"
+            );
+            assert!(
+                text.contains("right before editing a known target file"),
+                "{label} must permit Read before editing a known target file"
+            );
+            assert!(
+                text.contains("config/docs"),
+                "{label} must permit Read for config/docs"
+            );
+            assert!(
+                text.contains("unindexed languages"),
+                "{label} must permit Read for unindexed languages"
+            );
+        }
+    }
+
+    fn contains_ident_token(text: &str, token: &str) -> bool {
+        let bytes = text.as_bytes();
+        let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let mut start = 0;
+        while let Some(pos) = text[start..].find(token) {
+            let abs = start + pos;
+            let before_ok = abs == 0 || !is_ident(bytes[abs - 1]);
+            let after_idx = abs + token.len();
+            let after_ok = after_idx == bytes.len() || !is_ident(bytes[after_idx]);
+            if before_ok && after_ok {
+                return true;
+            }
+            start = abs + 1;
+        }
+        false
+    }
+
+    #[test]
+    fn format_child_list_joins_and_truncates_beyond_max_listed() {
+        let two = vec![PathBuf::from("/ws/alpha"), PathBuf::from("/ws/beta")];
+        assert_eq!(format_child_list(&two, 12), "alpha, beta");
+
+        let fifteen: Vec<PathBuf> = (0..15)
+            .map(|i| PathBuf::from(format!("/ws/repo-{i:02}")))
+            .collect();
+        let formatted = format_child_list(&fifteen, 12);
+        assert!(formatted.starts_with("repo-00, repo-01, "), "{formatted}");
+        assert!(formatted.contains("repo-11"), "{formatted}");
+        assert!(!formatted.contains("repo-12"), "{formatted}");
+        assert!(formatted.ends_with(" and 3 more"), "{formatted}");
+    }
+
+    #[test]
+    fn single_repo_connection_instructions_delegates_unchanged() {
+        let root = Path::new("/workspace/single_repo");
+        for ctx in ["claude-code", "default", "cursor"] {
+            assert_eq!(
+                connection_instructions(ctx, root),
+                connection_instructions_for_workspace(ctx, root, &[]),
+                "empty children must be byte-for-byte identical for {ctx}"
+            );
+        }
+    }
+
+    #[test]
+    fn multi_project_l1_replaces_header_and_rules_for_default_and_cursor() {
+        let root = Path::new("/workspace/multi");
+        let children = vec![root.join("alpha"), root.join("beta")];
+        let hidden_params = [
+            "budget_tokens",
+            "depth",
+            "agent_id",
+            "context_lines",
+            "count_only",
+            "group",
+            "character",
+            "severity",
+        ];
+
+        let claude = connection_instructions_for_workspace("claude-code", root, &children);
+        let default = connection_instructions_for_workspace("default", root, &children);
+        let cursor = connection_instructions_for_workspace("cursor", root, &children);
+        assert_eq!(claude, default);
+
+        for (label, text) in [("claude-code", &claude), ("cursor", &cursor)] {
+            assert!(
+                text.starts_with(
+                    "Astrolabe is attached to a multi-project workspace at /workspace/multi \
+                     (the parent directory is not indexed as one tree; all 7 tools are read-only — \
+                     batch independent calls in parallel in one turn)."
+                ),
+                "{label}: {text}"
+            );
+            assert!(
+                !text.contains("for index_root: /workspace/multi"),
+                "{label} must not claim parent is indexed as one index_root: {text}"
+            );
+            assert!(
+                text.contains("Multi-project workspace (2 git sub-repos: alpha, beta):"),
+                "{label}: {text}"
+            );
+            assert!(
+                text.contains(r#"search_code with omitted root or root="*""#),
+                "{label}: {text}"
+            );
+            assert!(
+                text.contains(r#"pass root="<sub-repo>""#),
+                "{label}: {text}"
+            );
+            assert!(
+                text.contains("Non-git sibling dirs under /workspace/multi are not indexed"),
+                "{label}: {text}"
+            );
+            assert!(
+                !text.contains(SINGLE_REPO_INDEX_RULE),
+                "{label} must replace single-repo index_root rule: {text}"
+            );
+            assert!(
+                text.contains(MULTI_PROJECT_INDEX_RULE),
+                "{label} must include multi-project index_root rule: {text}"
+            );
+            for hidden in hidden_params {
+                assert!(
+                    !contains_ident_token(text, hidden),
+                    "{label} multi-project L1 must not contain hidden param `{hidden}`: {text}"
+                );
+            }
+        }
+
+        // Cursor and non-cursor share identical header, multi-project block, and tail.
+        assert_eq!(claude.lines().next(), cursor.lines().next());
+        let (_, claude_tail) = claude.split_once("Route by intent").unwrap();
+        let (_, cursor_tail) = cursor.split_once("Route by intent").unwrap();
+        assert_eq!(claude_tail, cursor_tail);
+        assert!(cursor.contains("astrolabe-find_symbol"));
+        assert!(!cursor.contains("ToolSearch"));
+        assert!(claude.contains("ToolSearch"));
+    }
+
+    #[test]
+    fn multi_project_l1_truncates_more_than_twelve_children_and_skips_go_layout_hint() {
+        let d = tmp_repo(
+            "multi_go",
+            &[
+                ("svc/a/go.mod", "module a\n"),
+                ("r00/.git/HEAD", "ref: refs/heads/main\n"),
+            ],
+        );
+        assert!(
+            go_layout_hint(&d).is_some(),
+            "fixture must trigger go_layout_hint in single-repo mode"
+        );
+        assert!(
+            connection_instructions("claude-code", &d).contains("module root at svc/a/"),
+            "single-repo mode should include go_layout_hint"
+        );
+
+        let children: Vec<PathBuf> = (0..15).map(|i| d.join(format!("r{i:02}"))).collect();
+        for ctx in ["claude-code", "cursor"] {
+            let l1 = connection_instructions_for_workspace(ctx, &d, &children);
+            assert!(
+                l1.contains("Multi-project workspace (15 git sub-repos: "),
+                "{ctx}: {l1}"
+            );
+            assert!(l1.contains("r00") && l1.contains("r11"), "{ctx}: {l1}");
+            assert!(!l1.contains("r12"), "{ctx}: {l1}");
+            assert!(l1.contains("and 3 more"), "{ctx}: {l1}");
+            assert!(
+                !l1.contains("module root at"),
+                "{ctx} multi-project mode must skip go_layout_hint: {l1}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

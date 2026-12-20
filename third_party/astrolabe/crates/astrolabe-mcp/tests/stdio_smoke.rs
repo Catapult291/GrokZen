@@ -126,7 +126,19 @@ fn assert_tool_catalog(response: &Value) {
     ];
     expected.sort_unstable();
     assert_eq!(names, expected, "tools/list must be exactly the 7 tools");
+}
+
+/// SEP-2549 cache hints exist only on protocol 2026-07-28. Since rmcp 3.12
+/// (rust-sdk #1470) they are stripped for legacy / unversioned requests,
+/// which keeps the pre-2026-07-28 wire shape.
+fn assert_cache_hints(response: &Value) {
     assert_eq!(response["result"]["ttlMs"], TOOL_CATALOG_TTL_MS);
+    assert_eq!(response["result"]["cacheScope"], "public");
+}
+
+fn assert_no_cache_hints(response: &Value) {
+    assert!(response["result"].get("ttlMs").is_none(), "{response}");
+    assert!(response["result"].get("cacheScope").is_none(), "{response}");
 }
 
 #[test]
@@ -137,6 +149,7 @@ fn stdio_tools_list_without_initialize_returns_catalog() {
     let response = server.rpc_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
     assert_eq!(response["id"], 1);
     assert_tool_catalog(&response);
+    assert_no_cache_hints(&response);
 }
 
 #[test]
@@ -158,11 +171,11 @@ fn stdio_tools_list_with_inline_protocol_meta() {
     );
     assert_eq!(response["id"], 1);
     assert_tool_catalog(&response);
-    assert_eq!(response["result"]["cacheScope"], "public");
+    assert_cache_hints(&response);
 }
 
 #[test]
-fn stdio_tools_list_after_initialize_includes_ttl() {
+fn stdio_tools_list_after_legacy_initialize_returns_catalog() {
     let mut server = Server::spawn();
     let init = server.rpc(
         1,
@@ -177,6 +190,7 @@ fn stdio_tools_list_after_initialize_includes_ttl() {
     let response = server.rpc(2, "tools/list", json!({}));
     assert_eq!(response["id"], 2);
     assert_tool_catalog(&response);
+    assert_no_cache_hints(&response);
 }
 
 #[test]
@@ -229,12 +243,16 @@ fn stdio_get_lang_returns_nonempty_text() {
             text.contains("index_root:"),
             "tool text must declare the absolute index root: {text}"
         );
+        // get_lang prints `display_path`, which strips a Windows `\\?\`
+        // prefix. `canonicalize()` keeps it, so comparing the raw display
+        // string fails on Windows even when the reported root is correct.
         let root = server
             .root
             .canonicalize()
             .unwrap_or_else(|_| server.root.clone());
+        let root_disp = astrolabe_core::paths::display_path(&root);
         assert!(
-            text.contains(&root.display().to_string()),
+            text.contains(&root_disp),
             "index_root should be the temp project root (unique_temp_dir creates .git): {text}"
         );
         assert!(

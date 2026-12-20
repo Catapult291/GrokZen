@@ -16,6 +16,8 @@
 //!   deterministic despite the parallel search.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use grep_matcher::LineTerminator;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
@@ -60,6 +62,14 @@ pub fn search_files<P: AsRef<str> + Sync>(
     search_files_opts(root, paths, matcher, max_file_bytes, true)
 }
 
+/// Outcome of a cancellable / deadline-bounded parallel text search.
+#[derive(Debug, Clone)]
+pub struct TextSearchOutcome {
+    pub hits: Vec<(usize, Vec<TextHit>)>,
+    pub cancelled: bool,
+    pub timed_out: bool,
+}
+
 /// Like [`search_files`]; with `keep_text == false` hits carry only the line
 /// number (`text` is empty), so count-only callers never copy matched lines.
 pub fn search_files_opts<P: AsRef<str> + Sync>(
@@ -77,6 +87,67 @@ pub fn search_files_opts<P: AsRef<str> + Sync>(
             (!hits.is_empty()).then_some((idx, hits))
         })
         .collect()
+}
+
+/// Like [`search_files_opts`], with cooperative cancellation and an optional
+/// deadline checked before touching each file.
+///
+/// Preserves input-path order in [`TextSearchOutcome::hits`]. When aborted,
+/// remaining items short-circuit immediately without invoking `metadata` or
+/// `read`.
+pub fn search_files_cancellable<P: AsRef<str> + Sync>(
+    root: &Path,
+    paths: &[P],
+    matcher: &RegexMatcher,
+    max_file_bytes: u64,
+    keep_text: bool,
+    deadline: Option<Instant>,
+    cancel: Option<&AtomicBool>,
+) -> TextSearchOutcome {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return TextSearchOutcome {
+            hits: Vec::new(),
+            cancelled: true,
+            timed_out: false,
+        };
+    }
+    if deadline.is_some_and(|d| Instant::now() >= d) {
+        return TextSearchOutcome {
+            hits: Vec::new(),
+            cancelled: false,
+            timed_out: true,
+        };
+    }
+
+    let cancelled_flag = AtomicBool::new(false);
+    let timed_out_flag = AtomicBool::new(false);
+
+    let hits = paths
+        .par_iter()
+        .enumerate()
+        .filter_map(|(idx, rel)| {
+            if cancelled_flag.load(Ordering::Relaxed) || timed_out_flag.load(Ordering::Relaxed) {
+                return None;
+            }
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                cancelled_flag.store(true, Ordering::Relaxed);
+                return None;
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                timed_out_flag.store(true, Ordering::Relaxed);
+                return None;
+            }
+            let file_hits =
+                search_one(&root.join(rel.as_ref()), matcher, max_file_bytes, keep_text);
+            (!file_hits.is_empty()).then_some((idx, file_hits))
+        })
+        .collect();
+
+    TextSearchOutcome {
+        hits,
+        cancelled: cancelled_flag.load(Ordering::Relaxed),
+        timed_out: timed_out_flag.load(Ordering::Relaxed),
+    }
 }
 
 /// Longest line kept whole; longer lines (minified bundles, base64, lockfiles)
@@ -284,6 +355,93 @@ mod tests {
         );
         assert!(hits[0].text.contains("NEEDLE"));
         assert_eq!(hits[1].text, "short NEEDLE");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cancellable_normal_match_and_order_preservation() {
+        let d = tmp();
+        std::fs::write(d.join("z.txt"), "first NEEDLE\nother\n").unwrap();
+        std::fs::write(d.join("no_match.txt"), "nothing here\n").unwrap();
+        std::fs::write(d.join("a.txt"), "line1\nsecond NEEDLE\n").unwrap();
+        std::fs::write(d.join("bin.dat"), b"NEEDLE\0binary\n").unwrap();
+        std::fs::write(d.join("m.txt"), "third NEEDLE\n").unwrap();
+
+        let paths = ["z.txt", "no_match.txt", "a.txt", "bin.dat", "m.txt"];
+        let m = build_matcher("NEEDLE", false, true).unwrap();
+        let out = search_files_cancellable(&d, &paths, &m, 1024, true, None, None);
+
+        assert!(!out.cancelled);
+        assert!(!out.timed_out);
+        let idx: Vec<usize> = out.hits.iter().map(|(i, _)| *i).collect();
+        assert_eq!(idx, vec![0, 2, 4]);
+        assert_eq!(
+            out.hits[0].1,
+            vec![TextHit {
+                line: 1,
+                text: "first NEEDLE".into(),
+            }]
+        );
+        assert_eq!(
+            out.hits[1].1,
+            vec![TextHit {
+                line: 2,
+                text: "second NEEDLE".into(),
+            }]
+        );
+        assert_eq!(
+            out.hits[2].1,
+            vec![TextHit {
+                line: 1,
+                text: "third NEEDLE".into(),
+            }]
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cancellable_keep_text_false() {
+        let d = tmp();
+        std::fs::write(d.join("a.md"), "x\nhello\n".repeat(3)).unwrap();
+        let m = build_matcher("hello", false, true).unwrap();
+        let out = search_files_cancellable(&d, &["a.md"], &m, 1024, false, None, None);
+
+        assert!(!out.cancelled);
+        assert!(!out.timed_out);
+        assert_eq!(out.hits.len(), 1);
+        let lines: Vec<u64> = out.hits[0].1.iter().map(|h| h.line).collect();
+        assert_eq!(lines, vec![2, 4, 6]);
+        assert!(out.hits[0].1.iter().all(|h| h.text.is_empty()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cancellable_pre_set_cancel_returns_empty() {
+        let d = tmp();
+        std::fs::write(d.join("a.txt"), "hello world\n").unwrap();
+        let m = build_matcher("hello", false, true).unwrap();
+        let cancel = AtomicBool::new(true);
+
+        let out = search_files_cancellable(&d, &["a.txt"], &m, 1024, true, None, Some(&cancel));
+        assert!(out.cancelled);
+        assert!(!out.timed_out);
+        assert!(out.hits.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cancellable_pre_expired_deadline_sets_timed_out() {
+        let d = tmp();
+        std::fs::write(d.join("a.txt"), "hello world\n").unwrap();
+        let m = build_matcher("hello", false, true).unwrap();
+        let expired = Instant::now()
+            .checked_sub(std::time::Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
+
+        let out = search_files_cancellable(&d, &["a.txt"], &m, 1024, true, Some(expired), None);
+        assert!(out.timed_out);
+        assert!(!out.cancelled);
+        assert!(out.hits.is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

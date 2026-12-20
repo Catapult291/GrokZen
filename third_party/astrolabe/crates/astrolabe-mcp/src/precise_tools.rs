@@ -28,14 +28,11 @@ use crate::refs_render;
 
 const DEFAULT_BUDGET: usize = 2_500;
 
-const SEARCH_CODE_FALLBACK: &str =
-    "You can use search_code for a literal search, but that is syntactic: same-name identifiers, strings, and comments all count as hits — both false positives and misses via aliases/re-exports. It cannot replace precise references.";
+const SEARCH_CODE_FALLBACK: &str = "You can use search_code for a literal search, but that is syntactic: same-name identifiers, strings, and comments all count as hits — both false positives and misses via aliases/re-exports. It cannot replace precise references.";
 
-const DEFINITION_FALLBACK: &str =
-    "You can use find_symbol (syntactic/graph name match) or search_code (literal search), but neither replaces language-server binding resolution.";
+const DEFINITION_FALLBACK: &str = "You can use find_symbol (syntactic/graph name match) or search_code (literal search), but neither replaces language-server binding resolution.";
 
-const NOT_WIRED: &str =
-    "This capability is not wired yet: the language-server query layer and rewrite engine are still being connected; no precise result is available.";
+const NOT_WIRED: &str = "This capability is not wired yet: the language-server query layer and rewrite engine are still being connected; no precise result is available.";
 
 fn default_budget() -> usize {
     DEFAULT_BUDGET
@@ -55,8 +52,7 @@ fn effective_budget(raw: usize) -> usize {
 }
 
 /// Stated once per result that lists positions.
-pub(crate) const COORD_NOTE: &str =
-    "Coordinates: line and column are 1-based; columns are UTF-16 units. For line/character parameters use 0-based values (subtract 1 each).\n";
+pub(crate) const COORD_NOTE: &str = "Coordinates: line and column are 1-based; columns are UTF-16 units. For the line parameter use 0-based values (subtract 1).\n";
 
 /// One page of `items` starting at `offset`, cut by `budget`. Always keeps at
 /// least one item when any remain, so `next_offset` advances. Returns the kept
@@ -161,9 +157,10 @@ pub(crate) struct GetDiagParams {
     #[serde(default = "default_budget")]
     #[schemars(description = "Token budget.")]
     pub budget_tokens: usize,
-    /// Not advertised (`server.rs` UNADVERTISED_PARAMS); results name it.
     #[serde(default)]
     #[schemars(description = "true: ask the language server (slow, memory-heavy).")]
+    #[serde(deserialize_with = "crate::server::bool_compat::optional")]
+    #[schemars(with = "Option<bool>")]
     pub lsp: Option<bool>,
     /// `false`: parser diagnostics only, never run the toolchain. A host with
     /// its own build/test tools sets this; MCP callers get the default.
@@ -178,11 +175,9 @@ fn default_toolchain() -> bool {
 
 /// Tool descriptions shared by `PreciseTools` and `AstrolabeServer`, so the
 /// two catalogs cannot drift apart.
-pub(crate) const FIND_REFS_DESC: &str = "Precise references (index first, language-server fallback): call sites and usages — use for rename and caller analysis. Pass path (definition or use site) to disambiguate; when omitted, reuse this session's latest find_symbol/goto_def hit, else the unique index definition or a candidate list. Hits show source line, enclosing func, [declaration]; interface → implementors. dry_run_rename=NewName: read-only per-file rename checklist.";
-pub(crate) const GOTO_DEF_DESC: &str =
-    "Jump to definition: return the definition anchor from the use-site file + symbol name.";
-pub(crate) const GET_DIAG_DESC: &str =
-    "File diagnostics (syntax and type errors) for checking after edits; skip if build/tests already pass.";
+pub(crate) const FIND_REFS_DESC: &str = "Precise scope-aware references, call sites, and interface implementors (index first, language-server fallback) — use instead of Grep for refactoring, caller analysis, and renames. Pass path (definition or use site) to disambiguate; when omitted, reuse this session's latest find_symbol/goto_def hit, else unique index definition or candidates. Hits show source line, enclosing func, [declaration]. dry_run_rename=NewName: read-only per-file rename checklist.";
+pub(crate) const GOTO_DEF_DESC: &str = "Jump to definition: resolve the exact definition anchor from a call/use site (path + symbol, optional 0-based line). Prefer over find_symbol when a name is overloaded or imported across packages.";
+pub(crate) const GET_DIAG_DESC: &str = "File diagnostics (syntax and type errors; pass lsp=true for full language-server check) for checking after edits — use only when you cannot run build/tests; skip if build/tests already pass.";
 
 /// Backend for the precise MCP query tools.
 ///
@@ -359,10 +354,12 @@ pub(crate) fn run_find_refs(
         );
     }
 
-    let position = match (params.line, params.character) {
-        (Some(line), Some(character)) => Some(Position { line, character }),
-        _ => None,
-    };
+    // A line alone is sufficient to choose a declaration; snapping finds
+    // the identifier on that line. A missing column is not a missing line.
+    let position = params.line.map(|line| Position {
+        line,
+        character: params.character.unwrap_or(0),
+    });
     let result = backend.references(
         &params.symbol,
         params.path.as_deref(),
@@ -551,7 +548,7 @@ const WIDE_REFERENCES: usize = 150;
 
 /// Coordinate legend for the reference list.
 pub(crate) const REF_COORD_NOTE: &str =
-    "Coords Lline:col 1-based (UTF-16); -1 for line/character params.\n";
+    "Coords Lline:col 1-based (UTF-16); -1 for the line param.\n";
 
 /// A reference list in display order: non-test hits first (backend order
 /// kept within each group), then test hits.
@@ -818,7 +815,9 @@ fn render_rename_preview(
             .all(|c| c.is_alphanumeric() || c == '_' || c == '$');
     if !valid {
         return (
-            format!("Rename preview not generated:dry_run_rename=`{new_name}` is not a valid identifier.\n"),
+            format!(
+                "Rename preview not generated:dry_run_rename=`{new_name}` is not a valid identifier.\n"
+            ),
             0,
         );
     }
@@ -839,14 +838,16 @@ fn render_rename_preview(
     if ambiguous {
         return (
             format!(
-                "Rename preview not generated: `{symbol}` has multiple same-name definitions in this file; references were merged and are not a single-symbol rename list. Pass line/character to pick one, then preview again.\n"
+                "Rename preview not generated: `{symbol}` has multiple same-name definitions in this file; references were merged and are not a single-symbol rename list. Pass 0-based line to pick one, then preview again.\n"
             ),
             0,
         );
     }
     if locations.is_empty() {
         return (
-            format!("Rename preview: language server returned no references for `{symbol}`; nothing to change.\n"),
+            format!(
+                "Rename preview: language server returned no references for `{symbol}`; nothing to change.\n"
+            ),
             0,
         );
     }
@@ -878,7 +879,7 @@ fn render_rename_preview(
     }
     if omitted > 0 {
         out.push_str(&format!(
-            "(incomplete) {omitted} more files omitted due to budget_tokens; raise budget_tokens for the full list.\n"
+            "(incomplete) {omitted} more files omitted due to budget_tokens; narrow with path or use find_refs with offset for remaining hits.\n"
         ));
     }
     if confidence == Confidence::Exact {
@@ -912,11 +913,7 @@ pub(crate) fn run_goto_def(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if !has_position && symbol.is_none() {
-        let hint = if params.line.is_some() ^ params.character.is_some() {
-            "Provide both line and character, or a non-empty symbol."
-        } else {
-            "Provide symbol, or both line and character."
-        };
+        let hint = "Provide a non-empty symbol (and optional 0-based line).";
         return text_result(
             unknown_preamble_definition(Some(hint), Some(params.path.as_str())),
             json!({
@@ -1893,6 +1890,19 @@ mod tests {
             800,
         );
         assert!(low.contains("below exact"), "{low}");
+        let (ambig, _) =
+            render_rename_preview("a", "b", &[loc("a.rs", 0, 0)], Confidence::Exact, true, 800);
+        assert!(ambig.contains("0-based line"), "{ambig}");
+        assert!(!ambig.contains("character"), "{ambig}");
+        let many_files: Vec<Location> = (0..10)
+            .map(|i| loc(&format!("src/file_{i}.rs"), i, 0))
+            .collect();
+        let (trunc, _) = render_rename_preview("a", "b", &many_files, Confidence::Exact, false, 30);
+        assert!(!trunc.contains("raise budget_tokens"), "{trunc}");
+        assert!(
+            trunc.contains("find_refs") && trunc.contains("offset"),
+            "{trunc}"
+        );
     }
 
     #[test]
@@ -2001,10 +2011,28 @@ mod tests {
         let text = first_text(&missing_locator);
         assert!(text.contains("confidence: Unknown"), "{text}");
         assert!(text.contains("symbol"), "{text}");
+        assert!(text.contains("line"), "{text}");
+        assert!(!text.contains("character"), "{text}");
         assert!(
             text.contains("find_symbol") || text.contains("search_code"),
             "{text}"
         );
+
+        let line_only = assert_first_text(tools.goto_def(Parameters(GotoDefParams {
+            root: None,
+            index_root: None,
+            path: "src/main.rs".into(),
+            symbol: None,
+            line: Some(3),
+            character: None,
+            budget_tokens: 100,
+            offset: None,
+        })));
+        let text = first_text(&line_only);
+        assert!(text.contains("confidence: Unknown"), "{text}");
+        assert!(text.contains("symbol"), "{text}");
+        assert!(text.contains("line"), "{text}");
+        assert!(!text.contains("character"), "{text}");
     }
 
     #[test]

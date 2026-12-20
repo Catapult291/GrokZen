@@ -9,7 +9,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock, RwLock},
-    time::UNIX_EPOCH,
 };
 
 use astrolabe_core::cache::{CachedLines, FileCache};
@@ -110,11 +109,6 @@ impl NameIndex {
             .expect("NameIndex builds its NamePathIndex with names")
     }
 
-    /// `name.to_lowercase()` of every symbol, by position.
-    pub fn lower(&self) -> &[String] {
-        self.table().lower()
-    }
-
     /// Positions of the symbols whose lowercase name is `lower_name`.
     pub fn by_lower(&self, lower_name: &str) -> &[u32] {
         self.table().exact(lower_name)
@@ -125,12 +119,6 @@ impl NameIndex {
         self.by_lower(&name.to_lowercase())
             .iter()
             .any(|&i| symbols[i as usize].name == name)
-    }
-
-    /// One group of positions per distinct lowercase name; `group[0]` is
-    /// that name's first occurrence in `graph().symbols`.
-    pub fn name_groups(&self) -> impl Iterator<Item = &[u32]> {
-        self.table().groups()
     }
 }
 
@@ -400,7 +388,10 @@ impl RepoIndex {
     /// SQL, templates, unsupported languages …), filtered by the
     /// `path_filter` substring. These already passed the scanner's
     /// gitignore / size / binary gates. Lock files are skipped: they are
-    /// large, generated, and drown real hits.
+    /// large, generated, and drown real hits. VCS ignore files
+    /// (`.gitignore`, `.ignore`) are skipped too: host-side grep tools
+    /// treat them as hidden and never search them, so listing them here
+    /// would disagree with the user's own grep.
     pub(crate) fn text_only_paths(&self, filter: Option<&str>) -> Vec<&RelPath> {
         match &self.inner {
             InnerIndex::Incremental(inc) => {
@@ -432,9 +423,9 @@ impl RepoIndex {
         }
     }
 
-    /// Load source lines through the process-wide [`FileCache`].
+    /// Load source lines through the session's [`FileCache`].
     ///
-    /// The current mtime is always passed to [`FileCache::get`], so an edited
+    /// The full filesystem mtime and length are checked, so an edited
     /// file is a miss and the stale entry is invalidated. The `bool` is
     /// `true` on a cache hit.
     pub fn cached_lines(
@@ -505,16 +496,6 @@ impl RepoIndex {
     }
 }
 
-/// VCS ignore files hold path patterns, not source. Ripgrep skips them as
-/// hidden files, so returning them from `search_code` would make the two
-/// search tools disagree on the same literal.
-fn is_vcs_ignore_file(path: &str) -> bool {
-    matches!(
-        path.rsplit('/').next().unwrap_or(path),
-        ".gitignore" | ".ignore"
-    )
-}
-
 /// Generated dependency lock files excluded from text-only search.
 fn is_lock_file(path: &str) -> bool {
     const LOCKS: &[&str] = &[
@@ -538,6 +519,17 @@ fn is_lock_file(path: &str) -> bool {
     LOCKS.contains(&name)
 }
 
+/// VCS pattern files excluded from text-only search. Host-side grep tools
+/// (ripgrep-based) hide both: ripgrep never searches hidden files, so
+/// returning them from text-only search makes astrolabe disagree with the
+/// user's own grep on the same literal — and the files hold path patterns,
+/// not source.
+fn is_vcs_ignore_file(path: &str) -> bool {
+    const VCS_IGNORES: &[&str] = &[".gitignore", ".ignore"];
+    let name = path.rsplit('/').next().unwrap_or(path);
+    VCS_IGNORES.contains(&name)
+}
+
 /// Read a source file through [`FileCache`], keyed by repo-relative path.
 ///
 /// Returns `(lines, hit)`. A changed mtime is a miss; the cache already
@@ -550,29 +542,25 @@ pub(crate) fn load_source_lines(
     rel_path: &str,
 ) -> Option<(Arc<CachedLines>, bool)> {
     let disk = root.join(rel_path);
-    // Stat before reading: a write after this point changes mtime/len, so
-    // the entry inserted below is never served for the newer content.
+    // Stat before reading and retain its full timestamp precision. A write
+    // normally changes this stamp; known filesystem events should additionally
+    // invalidate the path to cover deliberately restored timestamps.
     let metadata = fs::metadata(&disk).ok();
-    let mtime_ms = metadata.as_ref().and_then(mtime_ms_of).unwrap_or(0);
-    let len = metadata.as_ref().map(fs::Metadata::len);
-    if let Some(len) = len {
-        if let Some(lines) = cache.get_checked(rel_path, mtime_ms, len) {
+    let stamp = metadata
+        .as_ref()
+        .and_then(|m| Some((m.modified().ok()?, m.len())));
+    if let Some((modified, len)) = stamp {
+        if let Some(lines) = cache.get_precise(rel_path, modified, len) {
             return Some((lines, true));
         }
     }
     let source = astrolabe_core::text::read_source(&disk).ok()?;
     // One String plus one offset table; no per-line `String` allocation.
     let lines = Arc::new(CachedLines::from_text(source));
-    if let Some(len) = len {
-        cache.insert_checked(rel_path, Arc::clone(&lines), mtime_ms, len);
+    if let Some((modified, len)) = stamp {
+        cache.insert_precise(rel_path, Arc::clone(&lines), modified, len);
     }
     Some((lines, false))
-}
-
-fn mtime_ms_of(metadata: &fs::Metadata) -> Option<u64> {
-    let modified = metadata.modified().ok()?;
-    let duration = modified.duration_since(UNIX_EPOCH).ok()?;
-    Some(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]
@@ -879,47 +867,45 @@ mod tests {
     }
 
     #[test]
-    fn respect_gitignore_false_admits_ignored_files() {
+    fn cached_read_misses_after_same_millisecond_equal_length_rewrite() {
+        use astrolabe_core::cache::{CacheConfig, FileCache};
+        use std::time::{Duration, UNIX_EPOCH};
         let dir = unique_temp_dir();
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(".gitignore"), "ignored.rs\n").unwrap();
-        std::fs::write(dir.join("ignored.rs"), "fn hidden() {}\n").unwrap();
-        std::fs::write(dir.join("visible.rs"), "fn shown() {}\n").unwrap();
-
-        let paths = |index: &RepoIndex| -> Vec<String> {
-            index
-                .graph()
-                .files
-                .iter()
-                .map(|file| file.path.as_str().to_owned())
-                .collect()
+        let file = dir.join("hello.py");
+        let base = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let set_modified = |time| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+            std::fs::metadata(&file).unwrap().modified().unwrap()
         };
-
-        let respecting = build_with_options_full(&dir, false, 1 << 20, true).expect("index build");
-        let ignored = paths(&respecting);
-        assert!(!ignored.iter().any(|p| p == "ignored.rs"), "{ignored:?}");
-        assert!(ignored.iter().any(|p| p == "visible.rs"), "{ignored:?}");
-
-        let open = build_with_options_full(&dir, false, 1 << 20, false).expect("index build");
-        let ignored = paths(&open);
-        assert!(ignored.iter().any(|p| p == "ignored.rs"), "{ignored:?}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn text_only_paths_skip_vcs_ignore_files() {
-        let dir = unique_temp_dir();
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(".gitignore"), "target\n").unwrap();
-        std::fs::write(dir.join("notes.txt"), "hello\n").unwrap();
-        let index = build(&dir).expect("index build");
-        let paths: Vec<&str> = index
-            .text_only_paths(None)
-            .iter()
-            .map(|path| path.as_str())
-            .collect();
-        assert!(!paths.contains(&".gitignore"), "{paths:?}");
-        assert!(paths.contains(&"notes.txt"), "{paths:?}");
+        std::fs::write(&file, "def aa(): pass\n").unwrap();
+        let first = set_modified(base + Duration::from_micros(100));
+        let cache = FileCache::new(CacheConfig::default());
+        let (held, hit) = load_source_lines(&cache, &dir, "hello.py").unwrap();
+        assert!(!hit);
+        assert!(load_source_lines(&cache, &dir, "hello.py").unwrap().1);
+        std::fs::write(&file, "def bb(): pass\n").unwrap();
+        let second = set_modified(base + Duration::from_micros(900));
+        assert_ne!(
+            first, second,
+            "test filesystem must retain sub-ms mtime precision"
+        );
+        assert_eq!(
+            first.duration_since(UNIX_EPOCH).unwrap().as_millis(),
+            second.duration_since(UNIX_EPOCH).unwrap().as_millis()
+        );
+        let (lines, hit) = load_source_lines(&cache, &dir, "hello.py").unwrap();
+        assert!(
+            !hit,
+            "full timestamp must reject an equal-length rewrite within one millisecond"
+        );
+        assert_eq!(lines.as_text(), "def bb(): pass\n");
+        assert_eq!(held.as_text(), "def aa(): pass\n");
+        assert!(load_source_lines(&cache, &dir, "hello.py").unwrap().1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -967,5 +953,58 @@ mod tests {
         assert_eq!(again.by_lower("s0"), &[0]);
         assert_eq!(index.file_symbols(FileId(0)).count(), 1);
         assert_eq!(index.shed_derived(), 2, "names and file lookup rebuilt");
+    }
+
+    #[test]
+    fn respect_gitignore_false_admits_ignored_files() {
+        let dir = unique_temp_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".gitignore"), "ignored.rs\n").unwrap();
+        std::fs::write(dir.join("ignored.rs"), "fn hidden() {}\n").unwrap();
+        std::fs::write(dir.join("visible.rs"), "fn shown() {}\n").unwrap();
+
+        let paths = |index: &RepoIndex| -> Vec<String> {
+            index
+                .graph()
+                .files
+                .iter()
+                .map(|file| file.path.as_str().to_owned())
+                .collect()
+        };
+
+        let respecting = build_with_options_full(&dir, false, 1 << 20, true).expect("index build");
+        let ignored = paths(&respecting);
+        assert!(!ignored.iter().any(|p| p == "ignored.rs"), "{ignored:?}");
+        assert!(ignored.iter().any(|p| p == "visible.rs"), "{ignored:?}");
+
+        let open = build_with_options_full(&dir, false, 1 << 20, false).expect("index build");
+        let ignored = paths(&open);
+        assert!(ignored.iter().any(|p| p == "ignored.rs"), "{ignored:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// VCS ignore files are admitted by the scanner but must stay off the
+    /// text-only list: host-side ripgrep hides them, so a hit there would
+    /// disagree with the user's own grep.
+    #[test]
+    fn text_only_paths_skip_vcs_ignore_files() {
+        let dir = unique_temp_dir();
+        std::fs::write(dir.join(".gitignore"), "/target\nnode_modules/\n*.log\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "plain text notes\n").unwrap();
+        let index = build(&dir).expect("index build");
+        let listed: Vec<&str> = index
+            .text_only_paths(None)
+            .iter()
+            .map(|p| p.as_str())
+            .collect();
+        assert!(
+            !listed.iter().any(|p| p.ends_with(".gitignore")),
+            ".gitignore must not appear in text-only paths: {listed:?}"
+        );
+        assert!(
+            listed.iter().any(|p| p.ends_with("notes.txt")),
+            "sibling text file must still be listed: {listed:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

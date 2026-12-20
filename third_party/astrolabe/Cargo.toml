@@ -1,9 +1,8 @@
 # Vendored third-party workspace.
 #
-# Upstream:  Astrolabe 0.17.9 (MIT OR Apache-2.0)
-#            https://github.com/wojiushirencai/Astrolabe, tag v0.17.9,
-#            commit e6ae722abd71b3edab50c9855908cde22c32a0d8 (release merge
-#            c30912456b174798c5e8d8e4932bdea629173ee7).
+# Upstream:  Astrolabe 0.18.1 (MIT OR Apache-2.0)
+#            https://github.com/wojiushirencai/Astrolabe, tag v0.18.1,
+#            commit b29715ed14fcef5bffa47992d80afe78fd44b325.
 # Source of truth: that tag. Re-vendoring means replacing `crates/` and this
 # manifest, then re-applying the patches below (they are small and listed).
 #
@@ -23,7 +22,7 @@
 # Local modifications to the upstream source:
 #  1. `crates/astrolabe-mcp/Cargo.toml`: `[features] native = []`.
 #  2. `crates/astrolabe-mcp/src/lib.rs`: `#[cfg(feature = "native")] pub mod
-#     native;`.
+#     native;` and the `HostLspServer` re-export.
 #  3. `crates/astrolabe-mcp/src/native.rs` (new): in-process facade for all
 #     seven tools plus index status / wait-ready / note-edited helpers. No
 #     `rmcp` type appears in its public signatures.
@@ -34,15 +33,15 @@
 #       selectable), `pub(crate)` accessors for index state, stats, leader
 #       lock, root and `native_note_edited()`, and a wake hook for the
 #       hibernated index;
-#     - `SearchParams.glob` (include glob; `#[schemars(skip)]` keeps it out of
-#       the MCP schema and its size budget) plus `build_include_set()` and the
-#       two candidate filters that consume it;
 #     - `BudgetOnly.host_lsp` + `HostLspServer` (native-only host LSP pool
 #       reporting for `get_languages`; `#[serde(skip)]`, re-exported from
 #       `lib.rs`).
+#     NOTE: include glob (`SearchParams.glob` / `build_include_set`) was a local
+#     patch through 0.17.9 and is now upstream (#132), so no local copy.
 #  5. `crates/astrolabe-mcp/src/session.rs`: `pub(crate) fn note_edited()`;
 #     `scan_options()` keeps the cold build, inline repair and watcher on one
-#     set of scan gates.
+#     set of scan gates; `persist_enabled()` gates every production writer so
+#     `persist = none` never creates `<root>/.astrolabe/`.
 #  6. `crates/astrolabe-mcp/src/knobs.rs`: `McpKnobs.lsp_enabled`,
 #     `persist_enabled`, `respect_gitignore` and host-only `extra_excludes`,
 #     plumbed through `reindex::mcp_index_options()`, `session.rs` (scan gates,
@@ -51,10 +50,8 @@
 #     `<root>/.astrolabe/`) and `live_backend.rs`; env overrides
 #     `ASTROLABE_PERSIST` / `ASTROLABE_RESPECT_GITIGNORE`.
 #  7. Rustfmt applied to every touched file; no semantic change.
-#  8. `crates/astrolabe-mcp/src/index.rs`: `text_only_paths` skips `.gitignore`
-#     and `.ignore` (VCS pattern files); ripgrep hides dotfiles, so returning
-#     them made `search_code` and `grep` disagree on the same literal. Unit
-#     tests cover that and the `respect_gitignore = false` admitted set.
+#  8. RETIRED in v0.18.1 — fixed upstream by #129: `text_only_paths` skips
+#     `.gitignore` and `.ignore` (upstream `is_vcs_ignore_file` + tests).
 #  9. `crates/astrolabe-mcp/src/native.rs`: the per-call `index_root`
 #     stays off the Grok tool contract; every native param builder passes
 #     `index_root: None`, so the engine keeps its single workspace root.
@@ -65,15 +62,15 @@
 #     `session.rs` runs the walk in `run_barrier()` and applies the additions
 #     inline, degrading to a stale note + background rebuild past
 #     `ASTROLABE_BARRIER_MAX`. This is the backstop for create events the
-#     watcher never delivered (polling window, network mount).
+#     watcher never delivered (polling window, network mount). Discovery only
+#     runs when the fresh log snapshot has no pending suspects/distrust: with
+#     queued watcher deltas the repair path already owns them, and running
+#     discovery first would apply the same files before the barrier snapshot
+#     (losing the "delta observed during repair" stale check).
 # 11. RETIRED in v0.17.9 — fixed upstream by #127: `NotifyFeed` now retains
-#     the non-selective OS watcher itself. The old local patch existed because
-#     upstream dropped it at the end of `init_notify`, which dropped the
-#     callback sender and made the feed report `Disconnected` on the first
-#     drain on Windows/macOS.
-# 12. `crates/astrolabe-core/src/watch.rs`: default `poll_interval` is 2 s on
-#     Windows (10 s elsewhere) for the remaining real fallbacks; a 10 s cycle
-#     kept a new file invisible for a full cycle.
+#     the non-selective OS watcher itself.
+# 12. RETIRED in v0.18.1 — fixed upstream by #130: default `poll_interval` is
+#     2 s on Windows (10 s elsewhere).
 # 13. `crates/astrolabe-mcp/src/server.rs` `get_lang_inner`: one line naming
 #     which languages answer precise queries from the index alone
 #     (goto_definition = Go; find_references = Go and unique top-level
@@ -83,6 +80,18 @@
 # 14. `crates/astrolabe-core/src/lsp/transport.rs`: Windows language-server
 #     children are spawned with `CREATE_NO_WINDOW`, so an in-process host does
 #     not flash a console per server.
+# 15. `crates/astrolabe-mcp/src/server.rs` `new_native_full`: sets
+#     `knobs.allow_non_git_root = true`. Upstream 0.17.11+ refuses roots that
+#     are neither in a git repo nor marked by `.astrolabe/project.yml`; the
+#     host already owns workspace admission and the `max_files` cap, and its
+#     sessions/tests may legitimately run outside git.
+# 16. `crates/astrolabe-mcp/src/precise_tools.rs`, `live_backend.rs`,
+#     `diag_toolchain.rs`, `server.rs`: `GetDiagParams.toolchain` +
+#     `PreciseCapability::diagnostics_with_options()` + `LiveBackend::
+#     diagnostics_with_options()` + `diag_toolchain::check_syntax_only()` +
+#     `run_get_diag_with()`: the host's `get_diagnostics` sets
+#     `toolchain = false` so a syntax check never starts `cargo check` /
+#     `go test` / `tsc` behind the host's own build tools.
 # ============================================================================
 
 [workspace]
@@ -90,7 +99,7 @@ members = ["crates/astrolabe-core", "crates/astrolabe-mcp"]
 resolver = "2"
 
 [workspace.package]
-version = "0.17.9"
+version = "0.18.1"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
@@ -154,9 +163,12 @@ tree-sitter-lua = "0.5"
 # Protobuf IDL (LanguageFn / tree-sitter-language, host tree-sitter 0.27).
 tree-sitter-proto = "0.6.0"
 # astrolabe-mcp. Caret (not `=`) so patch releases still apply.
-# rmcp 3.9.0 includes fixes for RUSTSEC-2026-0457, -0461, and -0462.
+# rmcp >= 3.9.0 includes fixes for RUSTSEC-2026-0457, -0461, and -0462.
 # It retains MCP spec 2026-07-28 support and the per-request `_meta` lifecycle.
-rmcp = { version = "3.9.0", features = ["server", "transport-io", "schemars"] }
+# rmcp 3.12.0 makes chrono optional (rust-sdk PR #1474). Disable default
+# features to drop chrono (RUSTSEC-2026-0543, unmaintained) and keep the
+# remaining former defaults explicitly: base64, macros, server.
+rmcp = { version = "3.12.0", default-features = false, features = ["base64", "macros", "server", "transport-io", "schemars"] }
 schemars = "1.2"
 regex = "1.13"
 tokio = { version = "1.47.1", features = ["macros", "rt-multi-thread", "io-std", "signal"] }

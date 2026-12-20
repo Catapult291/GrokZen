@@ -62,9 +62,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs::{File, Metadata};
 use std::io::{self, ErrorKind, Read, Take};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const BINARY_SNIFF_BYTES: u64 = 8 * 1024;
 /// Upper bound on cached binary-sniff verdicts. Overflow clears the map.
@@ -163,7 +163,9 @@ pub fn is_default_excluded_dir(root: &Path, dir: &Path) -> bool {
         return false;
     }
     match dir.parent() {
-        Some(parent) => parent == root || dir_is_project_root(parent),
+        Some(parent) => {
+            crate::paths::paths_eq_normalized(parent, root) || dir_is_project_root(parent)
+        }
         None => false,
     }
 }
@@ -197,6 +199,15 @@ pub enum PathAdmission {
 pub struct QuickCount {
     pub files: u64,
     pub truncated: bool,
+}
+
+/// Bounded candidate file list from [`scan_candidates_bounded`].
+#[derive(Debug, Clone)]
+pub struct BoundedCandidates {
+    pub files: Vec<RelPath>,
+    pub truncated: bool,
+    pub cancelled: bool,
+    pub timed_out: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -470,6 +481,118 @@ pub fn count_files(root: &Path, opts: &ScanOptions, limit: u64) -> QuickCount {
     }
 }
 
+/// Walk `root` for searchable candidate files, stopping early on `file_limit`,
+/// `deadline`, or `cancel`.
+///
+/// Reuses the same directory/gitignore/exclude and `max_file_bytes` admission
+/// rules as [`scan`], but skips binary sniffing so cold-disk text search does
+/// not open every file twice.
+pub fn scan_candidates_bounded(
+    root: &Path,
+    opts: &ScanOptions,
+    file_limit: usize,
+    deadline: Option<Instant>,
+    cancel: Option<&AtomicBool>,
+) -> BoundedCandidates {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return BoundedCandidates {
+            files: Vec::new(),
+            truncated: false,
+            cancelled: true,
+            timed_out: false,
+        };
+    }
+    if deadline.is_some_and(|d| Instant::now() >= d) {
+        return BoundedCandidates {
+            files: Vec::new(),
+            truncated: false,
+            cancelled: false,
+            timed_out: true,
+        };
+    }
+
+    let excludes = Arc::new(ExcludeMatcher::new(&opts.extra_excludes));
+    let builder = configured_walker(root, opts.respect_gitignore, Arc::clone(&excludes));
+    let max_file_bytes = opts.max_file_bytes;
+
+    let files = Mutex::new(Vec::new());
+    let count = AtomicUsize::new(0);
+    let truncated = AtomicBool::new(false);
+    let cancelled = AtomicBool::new(false);
+    let timed_out = AtomicBool::new(false);
+
+    builder.build_parallel().run(|| {
+        let files = &files;
+        let count = &count;
+        let truncated = &truncated;
+        let cancelled = &cancelled;
+        let timed_out = &timed_out;
+        let excludes = Arc::clone(&excludes);
+        Box::new(move |entry| {
+            if cancelled.load(Ordering::Relaxed) {
+                return WalkState::Quit;
+            }
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                cancelled.store(true, Ordering::Relaxed);
+                return WalkState::Quit;
+            }
+            if timed_out.load(Ordering::Relaxed) {
+                return WalkState::Quit;
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                timed_out.store(true, Ordering::Relaxed);
+                return WalkState::Quit;
+            }
+            if truncated.load(Ordering::Relaxed) {
+                return WalkState::Quit;
+            }
+
+            let Ok(entry) = entry else {
+                return WalkState::Continue;
+            };
+            if entry.depth() == 0 || entry.file_type().is_some_and(|kind| kind.is_dir()) {
+                return WalkState::Continue;
+            }
+            let path = entry.path();
+            if excludes.matches_file(root, path) {
+                return WalkState::Continue;
+            }
+            let Ok(metadata) = path.metadata() else {
+                return WalkState::Continue;
+            };
+            if !metadata.is_file() || metadata.len() > max_file_bytes {
+                return WalkState::Continue;
+            }
+
+            let reserved = count
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    (n < file_limit).then_some(n + 1)
+                })
+                .is_ok();
+            if !reserved {
+                truncated.store(true, Ordering::Relaxed);
+                return WalkState::Quit;
+            }
+
+            let rel = RelPath::new(path_to_rel(root, path));
+            files
+                .lock()
+                .expect("scan candidates mutex poisoned")
+                .push(rel);
+            WalkState::Continue
+        })
+    });
+
+    let mut files = files.into_inner().expect("scan candidates mutex poisoned");
+    files.sort();
+    BoundedCandidates {
+        files,
+        truncated: truncated.load(Ordering::Relaxed),
+        cancelled: cancelled.load(Ordering::Relaxed),
+        timed_out: timed_out.load(Ordering::Relaxed),
+    }
+}
+
 pub fn to_index(root: &Path, res: &ScanResult) -> FileIndex {
     FileIndex::new(root, res.files.iter().cloned())
 }
@@ -666,8 +789,8 @@ fn is_pruned_dir(entry: &DirEntry, root: &Path, excludes: &ExcludeMatcher) -> bo
 }
 
 fn path_to_rel(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
+    crate::paths::strip_prefix_normalized(root, path)
+        .unwrap_or_else(|| path.to_path_buf())
         .to_string_lossy()
         .replace('\\', "/")
 }
@@ -1581,6 +1704,164 @@ mod tests {
     }
 
     #[test]
+    fn scan_candidates_bounded_normal_and_deterministic_sort() {
+        let dir = TestDir::new();
+        for path in ["z.rs", "a.rs", "nested/y.rs", "nested/b.rs"] {
+            dir.write(path, path);
+        }
+        // Binary sniffing is intentionally skipped; size limit still applies.
+        dir.write("blob.dat", b"text\0more");
+        dir.write("large.txt", "x".repeat(64));
+
+        let opts = ScanOptions {
+            max_file_bytes: 32,
+            ..ScanOptions::default()
+        };
+        let first = scan_candidates_bounded(dir.path(), &opts, 100, None, None);
+        let second = scan_candidates_bounded(dir.path(), &opts, 100, None, None);
+
+        assert!(!first.truncated);
+        assert!(!first.cancelled);
+        assert!(!first.timed_out);
+        assert_eq!(first.files, second.files);
+        assert!(first.files.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(
+            first.files,
+            vec![
+                RelPath::new("a.rs"),
+                RelPath::new("blob.dat"),
+                RelPath::new("nested/b.rs"),
+                RelPath::new("nested/y.rs"),
+                RelPath::new("z.rs"),
+            ]
+        );
+    }
+
+    #[test]
+    fn scan_candidates_bounded_honors_gitignore_and_excluded_dirs() {
+        let dir = TestDir::new();
+        dir.write(".gitignore", "*.txt\n!keep.txt\nsecret/\n");
+        dir.write("drop.txt", "ignored");
+        dir.write("keep.txt", "kept");
+        dir.write("src/.gitignore", "*.tmp\n!keep.tmp\n");
+        dir.write("src/drop.tmp", "ignored");
+        dir.write("src/keep.tmp", "kept");
+        dir.write("src/main.rs", "fn main() {}");
+        dir.write("secret/hidden.rs", "fn hidden() {}");
+        dir.write("target/generated.rs", "generated");
+        dir.write("node_modules/pkg/index.js", "generated");
+        dir.write(".astrolabe/index.redb", "index");
+        dir.write("skip_me.rs", "fn skip() {}");
+
+        let opts = ScanOptions {
+            extra_excludes: vec!["skip_me.rs".to_string()],
+            ..ScanOptions::default()
+        };
+        let res = scan_candidates_bounded(dir.path(), &opts, 1_000, None, None);
+
+        assert!(!res.truncated);
+        assert!(!res.cancelled);
+        assert!(!res.timed_out);
+        for keep in ["keep.txt", "src/keep.tmp", "src/main.rs"] {
+            assert!(
+                res.files.contains(&RelPath::new(keep)),
+                "{keep} must be admitted: {:?}",
+                res.files
+            );
+        }
+        for drop in [
+            "drop.txt",
+            "src/drop.tmp",
+            "secret/hidden.rs",
+            "target/generated.rs",
+            "node_modules/pkg/index.js",
+            ".astrolabe/index.redb",
+            "skip_me.rs",
+        ] {
+            assert!(
+                !res.files.contains(&RelPath::new(drop)),
+                "{drop} must be excluded: {:?}",
+                res.files
+            );
+        }
+    }
+
+    #[test]
+    fn scan_candidates_bounded_truncates_at_file_limit() {
+        let dir = TestDir::new();
+        for i in 0..20 {
+            dir.write(&format!("f{i:02}.rs"), "fn f() {}");
+        }
+        dir.write("target/hidden.rs", "fn hidden() {}");
+        dir.write("huge.txt", "x".repeat(64));
+
+        let opts = ScanOptions {
+            max_file_bytes: 32,
+            ..ScanOptions::default()
+        };
+
+        let limited = scan_candidates_bounded(dir.path(), &opts, 5, None, None);
+        assert!(limited.truncated);
+        assert!(!limited.cancelled);
+        assert!(!limited.timed_out);
+        assert_eq!(limited.files.len(), 5);
+        assert!(limited.files.windows(2).all(|pair| pair[0] <= pair[1]));
+
+        let exact = scan_candidates_bounded(dir.path(), &opts, 20, None, None);
+        assert!(!exact.truncated);
+        assert_eq!(exact.files.len(), 20);
+
+        let zero_nonempty = scan_candidates_bounded(dir.path(), &opts, 0, None, None);
+        assert!(zero_nonempty.truncated);
+        assert!(zero_nonempty.files.is_empty());
+
+        let empty_dir = TestDir::new();
+        let zero_empty = scan_candidates_bounded(empty_dir.path(), &opts, 0, None, None);
+        assert!(!zero_empty.truncated);
+        assert!(zero_empty.files.is_empty());
+    }
+
+    #[test]
+    fn scan_candidates_bounded_pre_expired_deadline() {
+        let dir = TestDir::new();
+        dir.write("a.rs", "fn a() {}");
+        let expired = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
+
+        let res = scan_candidates_bounded(
+            dir.path(),
+            &ScanOptions::default(),
+            100,
+            Some(expired),
+            None,
+        );
+        assert!(res.timed_out);
+        assert!(!res.cancelled);
+        assert!(!res.truncated);
+        assert!(res.files.is_empty());
+    }
+
+    #[test]
+    fn scan_candidates_bounded_pre_set_cancel() {
+        let dir = TestDir::new();
+        dir.write("a.rs", "fn a() {}");
+        let cancel = AtomicBool::new(true);
+
+        let res = scan_candidates_bounded(
+            dir.path(),
+            &ScanOptions::default(),
+            100,
+            None,
+            Some(&cancel),
+        );
+        assert!(res.cancelled);
+        assert!(!res.timed_out);
+        assert!(!res.truncated);
+        assert!(res.files.is_empty());
+    }
+
+    #[test]
     fn binary_sniff_cache_rechecks_after_mtime_change() {
         let dir = TestDir::new();
         dir.write("blob.dat", b"text\0more");
@@ -1614,6 +1895,26 @@ mod tests {
             PathAdmission::Indexed,
             "a new (mtime, len) must miss the cache and re-sniff"
         );
+    }
+
+    #[test]
+    fn normalized_root_matching_handles_verbatim_and_trailing_slashes() {
+        assert_eq!(
+            path_to_rel(
+                Path::new(r"\\?\C:\Repo\"),
+                Path::new(r"c:\repo\src\Main.rs")
+            ),
+            "src/Main.rs"
+        );
+        assert!(is_default_excluded_dir(
+            Path::new(r"\\?\C:\Repo\"),
+            Path::new("c:/repo/target")
+        ));
+        #[cfg(windows)]
+        assert!(is_default_excluded_dir(
+            Path::new(r"\\?\C:\Repo\"),
+            Path::new(r"c:\repo\target")
+        ));
     }
 
     #[test]
