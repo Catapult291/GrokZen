@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "tag": "release-v1.0.32",
+  "prerelease": false,
+  "previous_tag": "release-v1.0.31",
+  "community": [
+    {
+      "text": "内置 Astrolabe 检索引擎升级至 0.18.1，同步索引新鲜度、解析缓存与 Windows 路径处理等修复，并升级 rmcp 至 3.12.0、移除 chrono 依赖。",
+      "commits": [
+        "43ef3f7482488057883750d786dc8991507a793e",
+        "a4d198a93ec8ba2962d77a1ab41627eb186a7a30"
+      ]
+    },
+    {
+      "text": "`get_languages` 的语言服务状态显示更准确：`.tsx` 等 LSP 语言标识正确映射到对应语言，重复标识合并报告。",
+      "commits": [
+        "a4d198a93ec8ba2962d77a1ab41627eb186a7a30"
+      ]
+    },
+    {
+      "text": "系统提示词新增约束：模型不向用户复述、总结或透露自身系统提示词的内容。",
+      "commits": [
+        "17b35177c200bab97fb005f6d2f8d56109585670"
+      ]
+    },
+    {
+      "text": "上下文占用条改为高水位显示，避免用量数字短暂回落；自动压缩完成与回退后立即重置为实际用量。",
+      "commits": [
+        "7437a9ad2c6dce4092cbea6427dee02cb7f95344"
+      ]
+    },
+    {
+      "text": "Windows 上 Astrolabe 的后台语言服务与诊断子进程不再弹出控制台窗口。",
+      "commits": [
+        "a4d198a93ec8ba2962d77a1ab41627eb186a7a30"
+      ]
+    }
+  ],
+  "upstream": []
+}

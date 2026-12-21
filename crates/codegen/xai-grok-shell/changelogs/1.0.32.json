@@ -1,17 +1,27 @@
 [
   {
-    "category": "fixes",
-    "description": "**Plugin and skill listings** from x.ai/plugins/list and x.ai/skills/* now reflect the latest config.toml even before the first session.",
+    "category": "features",
+    "description": "**Astrolabe 0.18.1** — the vendored search engine is upgraded to 0.18.1 with index freshness, parse cache and Windows path fixes, plus rmcp 3.12.0 and removal of the chrono dependency.",
+    "breaking_change": false
+  },
+  {
+    "category": "features",
+    "description": "**System prompt confidentiality** — models are instructed not to reproduce, summarize or reveal the contents of their system prompt.",
     "breaking_change": false
   },
   {
     "category": "fixes",
-    "description": "**Fixed crashes** on the first TLS handshake for Windows on ARM64 builds.",
+    "description": "**`get_languages` accuracy** — LSP language ids such as `.tsx` map to the right language row, and duplicate ids are reported once.",
     "breaking_change": false
   },
   {
     "category": "fixes",
-    "description": "**Slash commands** like `/feedback` typed during plan approval now execute correctly.",
+    "description": "**Context bar high-water** — the context usage bar no longer dips when a confirmed count lands below an estimate peak; compaction completion and rewind reset it to the real usage immediately.",
+    "breaking_change": false
+  },
+  {
+    "category": "fixes",
+    "description": "**No console windows on Windows** — Astrolabe background language servers and diagnostic children no longer flash a console window.",
     "breaking_change": false
   }
 ]

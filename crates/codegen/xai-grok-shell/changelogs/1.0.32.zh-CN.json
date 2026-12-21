@@ -1,17 +1,27 @@
 [
   {
-    "category": "fixes",
-    "description": "来自 `x.ai/plugins/list` 和 `x.ai/skills/*` 的**插件与技能列表**现在即使在首个会话建立前，也会反映最新的 config.toml。",
+    "category": "features",
+    "description": "**Astrolabe 0.18.1** —— 内置检索引擎升级至 0.18.1，同步索引新鲜度、解析缓存与 Windows 路径处理等修复，并升级 rmcp 至 3.12.0、移除 chrono 依赖。",
+    "breaking_change": false
+  },
+  {
+    "category": "features",
+    "description": "**系统提示词保密约束** —— 模型不向用户复述、总结或透露自身系统提示词的内容。",
     "breaking_change": false
   },
   {
     "category": "fixes",
-    "description": "修复 Windows ARM64 构建在首次 TLS 握手时发生的**崩溃**。",
+    "description": "**`get_languages` 状态准确度** —— `.tsx` 等 LSP 语言标识正确映射到对应语言，重复标识合并报告。",
     "breaking_change": false
   },
   {
     "category": "fixes",
-    "description": "在计划审批期间输入的 **`/feedback` 等斜杠命令**现在会正确执行。",
+    "description": "**上下文占用条高水位** —— 确认值低于估算峰值时占用条不再回落；自动压缩完成与回退后立即重置为实际用量。",
+    "breaking_change": false
+  },
+  {
+    "category": "fixes",
+    "description": "**Windows 后台子进程不再弹窗** —— Astrolabe 后台语言服务与诊断子进程不再弹出控制台窗口。",
     "breaking_change": false
   }
 ]
