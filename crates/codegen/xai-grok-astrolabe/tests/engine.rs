@@ -1106,4 +1106,28 @@ fn diagnostics_fall_back_to_the_parser_without_an_lsp() {
         .unwrap();
     assert!(out.text.contains("lib.rs"), "{}", out.text);
     assert!(!out.text.contains("index_root"), "{}", out.text);
+    // #16: the host pins `toolchain = false`, so diagnostics come from the
+    // tree-sitter parse and no `cargo check` / `go test` / `tsc` / `python`
+    // runs behind the host's own build tools.
+    assert!(
+        out.text.contains("宿主设置只允许语法诊断") && out.text.contains("Syntax check only"),
+        "diagnostics must take the syntax-only path: {}",
+        out.text
+    );
+    assert!(
+        out.text.contains("syntax error (tree-sitter)"),
+        "the parse error should be reported: {}",
+        out.text
+    );
+    assert!(
+        !out.text.contains("Source: cargo") && !out.text.contains("Source: go"),
+        "no toolchain command may run: {}",
+        out.text
+    );
+    assert_eq!(
+        out.meta.confidence.as_deref(),
+        Some("syntactic"),
+        "syntax-only diagnostics are labelled syntactic: {}",
+        out.text
+    );
 }

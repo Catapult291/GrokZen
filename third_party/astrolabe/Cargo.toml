@@ -66,7 +66,11 @@
 #     runs when the fresh log snapshot has no pending suspects/distrust: with
 #     queued watcher deltas the repair path already owns them, and running
 #     discovery first would apply the same files before the barrier snapshot
-#     (losing the "delta observed during repair" stale check).
+#     (losing the "delta observed during repair" stale check). `since` is
+#     captured before the walk (with the 2 s backward slack) so files created
+#     during a slow walk are still caught next time; an overflow advances
+#     `since` only when a rebuild is running, so repeated barriers do not
+#     re-report the same overflow while a failed rebuild keeps `since` put.
 # 11. RETIRED in v0.17.9 — fixed upstream by #127: `NotifyFeed` now retains
 #     the non-selective OS watcher itself.
 # 12. RETIRED in v0.18.1 — fixed upstream by #130: default `poll_interval` is
@@ -76,10 +80,18 @@
 #     (goto_definition = Go; find_references = Go and unique top-level
 #     TS/TSX/Python names), mirroring `refs_graph::graph_first_language` and
 #     `live_backend::index_definition`, plus the host LSP inventory/legend
-#     when `BudgetOnly.host_lsp` is set. Read-only text; no engine change.
-# 14. `crates/astrolabe-core/src/lsp/transport.rs`: Windows language-server
-#     children are spawned with `CREATE_NO_WINDOW`, so an in-process host does
-#     not flash a console per server.
+#     when `BudgetOnly.host_lsp` is set. Host LSP language ids from `lsp.json`
+#     are normalized to `Language::name()` (`typescriptreact -> tsx`,
+#     `javascriptreact/javascript -> javascript` via `Language::from_name`
+#     aliases; `shellscript`, `objective-c`, `objective-c++`, `protobuf`
+#     already covered there), deduplicated, and the PATH probe only runs for
+#     indexed languages the host pool does not cover. Read-only text; no
+#     engine change.
+# 14. `crates/astrolabe-core/src/process.rs` `configure_no_window()`: Windows
+#     `CREATE_NO_WINDOW` for every background child — LSP transport
+#     (`lsp/transport.rs`), rustup proxy check (`lsp/rustup_proxy.rs`) and
+#     diagnostics toolchain (`astrolabe-mcp/src/diag_toolchain.rs`) — so an
+#     in-process host does not flash a console.
 # 15. `crates/astrolabe-mcp/src/server.rs` `new_native_full`: sets
 #     `knobs.allow_non_git_root = true`. Upstream 0.17.11+ refuses roots that
 #     are neither in a git repo nor marked by `.astrolabe/project.yml`; the
@@ -92,6 +104,15 @@
 #     `run_get_diag_with()`: the host's `get_diagnostics` sets
 #     `toolchain = false` so a syntax check never starts `cargo check` /
 #     `go test` / `tsc` behind the host's own build tools.
+# 17. `crates/astrolabe-mcp/src/server.rs` `search_while_building` and the
+#     cross-child `ChildSource::OnDisk` scan use `session::scan_options()` /
+#     `dispatch.knobs` instead of `ScanOptions::default()`, so Building-time
+#     and cold-child searches follow the session's `respect_gitignore` /
+#     `extra_excludes` exactly like the index build.
+# 18. `crates/astrolabe-mcp/src/server.rs` `get_lang` tool description and
+#     `instructions.rs` / `precise_tools.rs` legend wording now match the
+#     host-pool legend (`Ready / configured / (astrolabe PATH probe) /
+#     AST-only`), synced with the host `GET_LANGUAGES_DESC`.
 # ============================================================================
 
 [workspace]

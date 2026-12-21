@@ -99,6 +99,7 @@ fn check(command: &Path, cwd: Option<&Path>) -> Result<(), String> {
     if let Some(dir) = cwd.filter(|d| d.is_dir()) {
         cmd.current_dir(crate::paths::command_cwd(dir));
     }
+    crate::process::configure_no_window(&mut cmd);
     let Ok(mut child) = cmd.spawn() else {
         return Ok(()); // the normal start reports spawn errors
     };

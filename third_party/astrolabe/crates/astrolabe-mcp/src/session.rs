@@ -1417,7 +1417,7 @@ enum Discovery {
 /// notifications and network mounts, where a new file would otherwise answer
 /// a false zero. Only additions are found here (a directory mtime changed);
 /// content edits and deletions stay with the event stream.
-fn discover_new_paths(session: &RootSession) -> Discovery {
+fn discover_new_paths(session: &Arc<RootSession>) -> Discovery {
     let index = match &*session.state.read().unwrap_or_else(|e| e.into_inner()) {
         IndexState::Ready(index) => Arc::clone(index),
         _ => return Discovery::Nothing,
@@ -1435,6 +1435,9 @@ fn discover_new_paths(session: &RootSession) -> Discovery {
         Err(std::sync::TryLockError::WouldBlock) => return Discovery::Nothing,
     };
     let opts = scan_options(&session.knobs);
+    // Captured before the walk (plus `walk_since`'s slack) so a file created
+    // while we are walking is caught next time instead of being sealed over.
+    let walk_started = SystemTime::now();
     let found = match astrolabe_core::scan::discover_new_files(
         &session.root,
         &opts,
@@ -1442,12 +1445,26 @@ fn discover_new_paths(session: &RootSession) -> Discovery {
         session.knobs.barrier_max,
         |rel| index.admitted_paths().binary_search(rel).is_ok(),
     ) {
-        Ok(found) => found,
-        Err(overflow) => return Discovery::Overflow(overflow.found),
+        Ok(found) => {
+            guard.since = walk_started;
+            found
+        }
+        Err(overflow) => {
+            // A full background rebuild snapshots the whole tree, so advance
+            // the boundary when a rebuild is started or already in flight:
+            // barriers while it runs stop re-walking and re-reporting the
+            // same overflow. When no rebuild can run (spawn failure, backoff,
+            // closed session), keep `since` put so the next barrier retries
+            // instead of sealing the files over.
+            drop(guard);
+            let _ = trigger_background_rebuild_arc(session);
+            if session.rebuild_inflight.load(Ordering::SeqCst) {
+                let mut guard = session.discovery.lock_or_recover();
+                guard.since = guard.since.max(walk_started);
+            }
+            return Discovery::Overflow(overflow.found);
+        }
     };
-    // Captured before the walk (plus slack) so a file created while we were
-    // walking is caught next time instead of being sealed over.
-    guard.since = SystemTime::now();
     if found.is_empty() {
         return Discovery::Nothing;
     }
@@ -1484,17 +1501,10 @@ fn merge_effect(effect: BarrierEffect, note: String) -> BarrierEffect {
     }
 }
 
-fn discovery_effect(
-    session: &Arc<RootSession>,
-    discovery: Discovery,
-    effect: BarrierEffect,
-) -> BarrierEffect {
+fn discovery_effect(discovery: Discovery, effect: BarrierEffect) -> BarrierEffect {
     match discovery {
         Discovery::Nothing | Discovery::Applied => effect,
-        Discovery::Overflow(found) => {
-            trigger_background_rebuild_arc(session);
-            merge_effect(effect, discovery_overflow_note(found))
-        }
+        Discovery::Overflow(found) => merge_effect(effect, discovery_overflow_note(found)),
     }
 }
 
@@ -1507,7 +1517,7 @@ pub(crate) fn run_barrier(session: &Arc<RootSession>) -> BarrierEffect {
         // Runs without a watcher too: with `watch = false` discovery is the
         // only way a file created after the cold build becomes searchable.
         let discovery = discover_new_paths(session);
-        return discovery_effect(session, discovery, BarrierEffect::None);
+        return discovery_effect(discovery, BarrierEffect::None);
     };
 
     let started = Instant::now();
@@ -1596,7 +1606,7 @@ pub(crate) fn run_barrier(session: &Arc<RootSession>) -> BarrierEffect {
     // A repair (or an earlier watcher batch) whose apply failed is tracked
     // in `apply_health`, not lost: retry it, and say so while it is missing.
     match (
-        discovery_effect(session, discovery, effect),
+        discovery_effect(discovery, effect),
         settle_unapplied(session),
     ) {
         (effect, None) => effect,
@@ -1732,9 +1742,11 @@ fn inline_repair(session: &Arc<RootSession>, paths: Vec<RelPath>) -> bool {
 }
 
 /// Kick a full `IncrementalIndex::build` without dropping to `Building`.
-pub(crate) fn trigger_background_rebuild_arc(session: &Arc<RootSession>) {
+/// Returns `true` when a rebuild thread was started; `false` when a rebuild is
+/// already in flight, backed off, the session is closed, or thread spawn failed.
+pub(crate) fn trigger_background_rebuild_arc(session: &Arc<RootSession>) -> bool {
     let Some(active) = BuildActive::enter_if_open(session) else {
-        return;
+        return false;
     };
     {
         // Serialize the claim/journal reset with incremental publication. A
@@ -1746,14 +1758,14 @@ pub(crate) fn trigger_background_rebuild_arc(session: &Arc<RootSession>) {
             .rebuild_backoff_until
             .is_some_and(|until| Instant::now() < until)
         {
-            return;
+            return false;
         }
         if session
             .rebuild_inflight
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
-            return;
+            return false;
         }
         session
             .rebuild_journal
@@ -1789,8 +1801,12 @@ pub(crate) fn trigger_background_rebuild_arc(session: &Arc<RootSession>) {
             _ => {}
         }
     };
-    if let Err(error) = spawn_rebuild_thread(session, work) {
-        tracing::warn!(%error, "failed to spawn background rebuild thread; slot restored");
+    match spawn_rebuild_thread(session, work) {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!(%error, "failed to spawn background rebuild thread; slot restored");
+            false
+        }
     }
 }
 
@@ -2453,6 +2469,9 @@ mod tests {
     fn discovery_overflow_degrades_instead_of_repairing_inline() {
         let dir = unique_temp_dir();
         std::fs::write(dir.join("a.py"), "def alpha():\n    return 1\n").unwrap();
+        // The boundary starts at session creation; let the clock move so
+        // advancing it to the pre-walk capture is observable.
+        std::thread::sleep(Duration::from_millis(5));
         let knobs = McpKnobs {
             watch_mode: None,
             barrier_max: 1,
@@ -2464,12 +2483,43 @@ mod tests {
         let cold = build_index(&session.root, persist, session.knobs.parse_cache_bytes);
         assert!(matches!(cold, IndexState::Ready(_)));
         *session.state.write().unwrap() = cold;
+        let before = session.discovery.lock().unwrap().since;
 
         std::fs::write(dir.join("b.py"), "def beta():\n    return 2\n").unwrap();
         std::fs::write(dir.join("c.py"), "def gamma():\n    return 3\n").unwrap();
         let note = barrier_note(&session).expect("overflow must be reported, not repaired");
         assert!(note.contains("appeared on disk"), "{note}");
         assert!(note.contains("confidence: unknown"), "{note}");
+        let since = session.discovery.lock().unwrap().since;
+        assert!(
+            since > before,
+            "overflow that starts a rebuild must advance since to the pre-walk boundary"
+        );
+        assert!(
+            since <= SystemTime::now(),
+            "since must be captured before the walk"
+        );
+        assert!(session.wait_builds_idle(Duration::from_secs(30)));
+        assert!(has_symbol(&session, "beta") && has_symbol(&session, "gamma"));
+        session.teardown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discovery_advances_since_with_a_clean_barrier() {
+        let dir = unique_temp_dir();
+        std::fs::write(dir.join("a.py"), "def alpha():\n    return 1\n").unwrap();
+        let session = ready_session(&dir);
+        let before = session.discovery.lock().unwrap().since;
+        std::thread::sleep(Duration::from_millis(5));
+        std::fs::write(dir.join("b.py"), "def beta():\n    return 2\n").unwrap();
+        assert_eq!(barrier_note(&session), None);
+        assert!(has_symbol(&session, "beta"));
+        let since = session.discovery.lock().unwrap().since;
+        assert!(
+            since > before && since <= SystemTime::now(),
+            "since must advance"
+        );
         session.teardown();
         let _ = std::fs::remove_dir_all(&dir);
     }

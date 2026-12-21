@@ -406,8 +406,8 @@ impl Language {
             "java" => Some(Language::Java),
             "rust" | "rs" => Some(Language::Rust),
             "typescript" | "ts" => Some(Language::TypeScript),
-            "tsx" => Some(Language::Tsx),
-            "javascript" | "js" => Some(Language::JavaScript),
+            "tsx" | "typescriptreact" => Some(Language::Tsx),
+            "javascript" | "js" | "jsx" | "javascriptreact" => Some(Language::JavaScript),
             "c" => Some(Language::C),
             "cpp" | "c++" | "cxx" => Some(Language::Cpp),
             "objc" | "objective-c" | "objectivec" => Some(Language::ObjC),
@@ -1135,6 +1135,12 @@ mod tests {
         );
         assert_eq!(Language::from_name("C++"), Some(Language::Cpp));
         assert_eq!(Language::from_name("objective-c"), Some(Language::ObjC));
+        assert_eq!(Language::from_name("typescriptreact"), Some(Language::Tsx));
+        assert_eq!(
+            Language::from_name("javascriptreact"),
+            Some(Language::JavaScript)
+        );
+        assert_eq!(Language::from_name("shellscript"), Some(Language::Shell));
         assert_eq!(Language::from_name("vue").unwrap().name(), "vue");
         assert_eq!(Language::from_name("dart"), Some(Language::Dart));
         assert_eq!(Language::Dart.name(), "dart");

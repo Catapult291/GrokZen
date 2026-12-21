@@ -223,6 +223,7 @@ fn run(mut cmd: Command, timeout: Duration) -> Result<Output, RunError> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     astrolabe_core::process::configure_process_group(&mut cmd);
+    astrolabe_core::process::configure_no_window(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => RunError::Missing,
         _ => RunError::Other(e.to_string()),

@@ -396,11 +396,18 @@ impl super::LspBackend for LspBackendAdapter {
         let mgr = self.lsp_manager.lock().await;
         mgr.servers
             .iter()
-            .map(|(name, cfg)| super::HostLspServerStatus {
-                name: name.clone(),
-                command: cfg.command.clone(),
-                languages: cfg.extensions.values().cloned().collect(),
-                running: mgr.clients.contains_key(name),
+            .map(|(name, cfg)| {
+                // Several extensions can map to one language id (`.ts`/`.mts`/
+                // `.cts` -> `typescript`); report each id once in a stable order.
+                let mut languages: Vec<String> = cfg.extensions.values().cloned().collect();
+                languages.sort();
+                languages.dedup();
+                super::HostLspServerStatus {
+                    name: name.clone(),
+                    command: cfg.command.clone(),
+                    languages,
+                    running: mgr.clients.contains_key(name),
+                }
             })
             .collect()
     }

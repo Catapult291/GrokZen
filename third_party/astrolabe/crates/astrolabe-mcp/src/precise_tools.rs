@@ -1272,7 +1272,7 @@ fn unavailable_ensure_gate(language: Option<Language>) -> String {
         None => ("the language server", "<language>"),
     };
     format!(
-        "Language server unavailable ({server}). Install it on this machine and retry, or use get_lang for Ready / needs_install / AST-only.\n"
+        "Language server unavailable ({server}). Install it on this machine and retry, or use get_lang for Ready / configured / (astrolabe PATH probe) / AST-only.\n"
     )
 }
 

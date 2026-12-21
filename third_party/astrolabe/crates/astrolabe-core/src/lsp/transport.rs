@@ -200,12 +200,7 @@ impl LspTransport {
             .stderr(Stdio::piped());
         // No console window: an in-process host (Grok Build) must not flash a
         // terminal per language server on Windows.
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        crate::process::configure_no_window(&mut cmd);
         // Own process group: wrappers (typescript-language-server -> tsserver,
         // JVM launchers, dotnet) spawn grandchildren that inherit our pipes.
         // Killing only the direct child leaves them alive and keeps the

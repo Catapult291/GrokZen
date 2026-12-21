@@ -33,6 +33,24 @@ pub fn configure_process_group(cmd: &mut Command) {
     }
 }
 
+/// Configure `cmd` so the spawned child never opens a console window.
+///
+/// On Windows this sets `CREATE_NO_WINDOW`: an in-process host (Grok Build)
+/// must not flash a terminal for a child spawned in the background. Other
+/// platforms ignore it.
+pub fn configure_no_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
 /// Handle to a spawned child's process tree for whole-tree termination.
 pub struct ChildProcessTree {
     #[cfg(unix)]

@@ -404,10 +404,10 @@ do **not** download anything.
 
 When that happens:
 1. Tell the user which server is missing (see the tool text / `get_lang`
-   Ready / needs_install / AST-only rows).
+   Ready / configured / (astrolabe PATH probe) / AST-only rows).
 2. Ask whether they will install it on this machine.
 3. After it is on PATH, retry the precise tool. Use `get_lang` to confirm
-   Ready / needs_install / AST-only.
+   Ready / configured / (astrolabe PATH probe) / AST-only.
 4. If the user declines or the client is non-interactive, leave the server
    unavailable — do not invent a silent fallback.
 
@@ -527,10 +527,10 @@ do **not** download anything.
 
 When that happens:
 1. Tell the user which server is missing (see the tool text / `get_lang`
-   Ready / needs_install / AST-only rows).
+   Ready / configured / (astrolabe PATH probe) / AST-only rows).
 2. Ask whether they will install it on this machine.
 3. After it is on PATH, retry the precise tool. Use `get_lang` to confirm
-   Ready / needs_install / AST-only.
+   Ready / configured / (astrolabe PATH probe) / AST-only.
 4. If the user declines or the client is non-interactive, leave the server
    unavailable — do not invent a silent fallback.
 
@@ -591,7 +591,7 @@ Jump to a definition                    goto_def
 Literal substring / explicit regex      search_code + path_filter (matches come with context; no follow-up Read)
 Count hits per dir/file      search_code aggregate=top|dir|file (+ skip_comments, exclude)
 Check a file after edits (no build/test) get_diag (skip once tests pass)
-Language / LSP readiness                get_lang (Ready / needs_install / AST-only)
+Language / LSP readiness                get_lang (Ready / configured / (astrolabe PATH probe) / AST-only)
 
 Built-in Read/Edit/Glob/Grep are permitted directly when:
 - Right before editing a known target file (the host requires Read before Edit), OR

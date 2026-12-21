@@ -1167,12 +1167,20 @@ mod tests {
         }
 
         async fn list_server_statuses(&self) -> Vec<HostLspServerStatus> {
-            vec![HostLspServerStatus {
-                name: "rust-analyzer".into(),
-                command: "rust-analyzer".into(),
-                languages: vec!["rust".into()],
-                running: true,
-            }]
+            vec![
+                HostLspServerStatus {
+                    name: "rust-analyzer".into(),
+                    command: "rust-analyzer".into(),
+                    languages: vec!["rust".into()],
+                    running: true,
+                },
+                HostLspServerStatus {
+                    name: "typescript".into(),
+                    command: "typescript-language-server".into(),
+                    languages: vec!["typescriptreact".into()],
+                    running: true,
+                },
+            ]
         }
     }
 
@@ -1771,6 +1779,43 @@ mod tests {
             text.text
         );
         assert!(text.text.contains("goto_definition = go"), "{}", text.text);
+    }
+
+    /// `.tsx -> typescriptreact` in `lsp.json` (README example) must reach the
+    /// `tsx` row of `get_languages` as a host status, matching `Language::name()`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn get_languages_maps_the_typescriptreact_language_id_to_tsx() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(
+            tmp.path().join("src/app.tsx"),
+            "export function App() {\n    return <div />;\n}\n",
+        )
+        .unwrap();
+        let mut resources = Resources::new();
+        resources.insert(Cwd(tmp.path().to_path_buf()));
+        let backend: Arc<dyn LspBackend> = Arc::new(FakeLspWithServers);
+        resources.insert(backend);
+        let ctx = crate::types::tool_metadata::test_ctx(resources.into_shared());
+        let output = xai_tool_runtime::Tool::run(&GetLanguagesTool, ctx, LanguagesRequest {})
+            .await
+            .unwrap();
+        let ToolOutput::Text(text) = output else {
+            panic!("get_languages must return text");
+        };
+        let tsx_row = text
+            .text
+            .lines()
+            .find(|line| line.starts_with("tsx:"))
+            .unwrap_or_else(|| panic!("missing tsx row: {}", text.text));
+        assert!(
+            tsx_row.contains("Ready (host: typescript)"),
+            "typescriptreact must map to the tsx row: {tsx_row}"
+        );
+        assert!(
+            tsx_row.contains("1 files"),
+            "tsx file count should be 1: {tsx_row}"
+        );
     }
 
     /// Both dead ends of `lsp_fallback = grok` — nothing registered, and a

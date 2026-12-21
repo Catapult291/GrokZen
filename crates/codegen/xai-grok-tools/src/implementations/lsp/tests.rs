@@ -2285,6 +2285,42 @@ async fn e2e_real_roslyn_survives_editing() {
     mgr.lock().await.shutdown().await;
 }
 
+/// Extensions that share a language id (`.ts`/`.mts`/`.cts` -> `typescript`)
+/// are reported once by `list_server_statuses`, and `.tsx` keeps the LSP id
+/// `typescriptreact` for Astrolabe to map onto its `tsx` row.
+#[tokio::test(flavor = "current_thread")]
+async fn list_server_statuses_dedupes_language_ids_and_keeps_lsp_ids() {
+    let mut ext_map = HashMap::new();
+    ext_map.insert(".ts".to_string(), "typescript".to_string());
+    ext_map.insert(".mts".to_string(), "typescript".to_string());
+    ext_map.insert(".cts".to_string(), "typescript".to_string());
+    ext_map.insert(".tsx".to_string(), "typescriptreact".to_string());
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "typescript".to_string(),
+        LspServerConfig {
+            command: mock_python_command(),
+            extensions: ext_map,
+            ..Default::default()
+        },
+    );
+    let workspace = tempfile::tempdir().unwrap();
+    let manager = Arc::new(tokio::sync::Mutex::new(LspManager::new(
+        servers,
+        workspace.path().to_path_buf(),
+        false,
+        crate::notification::ToolNotificationHandle::noop(),
+    )));
+    let adapter = LspBackendAdapter::new(manager);
+    let statuses = adapter.list_server_statuses().await;
+    assert_eq!(statuses.len(), 1);
+    assert_eq!(
+        statuses[0].languages,
+        vec!["typescript".to_string(), "typescriptreact".to_string()],
+        "one entry per language id, sorted"
+    );
+}
+
 fn read_json(path: &Path) -> serde_json::Value {
     let text =
         std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));

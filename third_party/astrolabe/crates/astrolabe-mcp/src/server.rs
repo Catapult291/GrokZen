@@ -2272,6 +2272,21 @@ type AgentSentRanges = HashMap<String, HashMap<String, (u64, u64)>>;
 /// Per-agent map of already-returned search/resolve digests (agent → result key → digest).
 type AgentSearchDigests = HashMap<String, HashMap<String, String>>;
 
+/// Map an `lsp.json` language id (`typescriptreact`, `shellscript`, …) to the
+/// canonical [`astrolabe_core::Language::name`] used by index rows.
+///
+/// `Language::from_name` already handles the common aliases (`shellscript`,
+/// `objective-c`, `objective-c++`, `protobuf`, case-insensitive); the React
+/// ids and plaintext are handled here. Unknown ids are ignored: they cannot
+/// match any indexed language row.
+fn host_language_name(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("plaintext") {
+        return None;
+    }
+    astrolabe_core::Language::from_name(trimmed).map(|language| language.name())
+}
+
 #[derive(Debug, Clone)]
 pub struct AstrolabeServer {
     /// Parent (multi) or the single index root. Memory tools use this;
@@ -3126,7 +3141,7 @@ confidence: unknown"
         let started = std::time::Instant::now();
         let scanned = astrolabe_core::scan::scan(
             &session.root,
-            &astrolabe_core::scan::ScanOptions::default(),
+            &crate::session::scan_options(&session.knobs),
         );
         if let Some(filter) = params.path_filter.as_deref() {
             if !scanned
@@ -5544,7 +5559,7 @@ impl AstrolabeServer {
                         astrolabe_core::scan::ScanOptions::default().max_file_bytes;
                     let scan_opts = astrolabe_core::scan::ScanOptions {
                         max_file_bytes: code_max_file_bytes.max(TEXT_SEARCH_MAX_FILE_BYTES),
-                        ..astrolabe_core::scan::ScanOptions::default()
+                        ..crate::session::scan_options(&dispatch.knobs)
                     };
                     let scanned = astrolabe_core::scan::scan_candidates_bounded(
                         &child.root,
@@ -7220,7 +7235,7 @@ impl AstrolabeServer {
     }
 
     #[tool(
-        description = "Language distribution, code size, unindexed file types, LSP readiness (Ready/needs_install/AST-only), index gaps, and files with syntax errors. Call when searches return unexpectedly empty or LSP tools report unavailable."
+        description = "Language distribution, code size, unindexed file types, LSP readiness (Ready/configured/(astrolabe PATH probe)/AST-only), index gaps, and files with syntax errors. Call when searches return unexpectedly empty or LSP tools report unavailable."
     )]
     pub(crate) fn get_lang(&self, Parameters(params): Parameters<BudgetOnly>) -> CallToolResult {
         let route = match self.resolve_call_root(
@@ -7249,13 +7264,19 @@ impl AstrolabeServer {
             // Host pool (`lsp_fallback=grok`) wins when the tool layer handed
             // us a non-empty registration list; PATH probe stays for the
             // astrolabe fallback and for languages the host does not cover.
-            let host_by_lang: BTreeMap<&str, &HostLspServer> = params
-                .host_lsp
-                .as_deref()
-                .unwrap_or(&[])
-                .iter()
-                .flat_map(|s| s.languages.iter().map(move |lang| (lang.as_str(), s)))
-                .collect();
+            // `lsp.json` carries LSP language ids (`typescriptreact`,
+            // `shellscript`, `objective-c`, …); rows are keyed by
+            // `Language::name()`, so normalize the ids first and keep the
+            // first server (alphabetically, matching host routing) per
+            // language.
+            let mut host_by_lang: BTreeMap<&'static str, &HostLspServer> = BTreeMap::new();
+            for server in params.host_lsp.as_deref().unwrap_or(&[]) {
+                for raw in &server.languages {
+                    if let Some(language) = host_language_name(raw) {
+                        host_by_lang.entry(language).or_insert(server);
+                    }
+                }
+            }
             let host_section = params.host_lsp.as_ref().map(|servers| {
                 let mut lines: Vec<String> = servers
                     .iter()
@@ -7275,12 +7296,35 @@ impl AstrolabeServer {
                     lines.join("\n")
                 )
             });
-            let installer = crate::ensure_ls::default_installer();
-            let status_by_name: std::collections::BTreeMap<&str, _> = installer
-                .probed_statuses()
-                .into_iter()
-                .map(|(lang, status)| (lang.name(), status))
-                .collect();
+            // PATH probe only for languages the host pool does not cover:
+            // probing a host-covered language can spawn a rustup proxy on
+            // Windows (console flash) and its status would be ignored anyway.
+            let mut status_by_name: BTreeMap<&'static str, astrolabe_core::lsp::LspStatus> =
+                BTreeMap::new();
+            if params.host_lsp.is_some() {
+                let uncovered: Vec<astrolabe_core::Language> =
+                    astrolabe_core::lsp::discovery::PROBED_LANGUAGES
+                        .iter()
+                        .copied()
+                        .filter(|language| {
+                            !host_by_lang.contains_key(language.name())
+                                && totals.contains_key(language.name())
+                        })
+                        .collect();
+                if !uncovered.is_empty() {
+                    let installer = crate::ensure_ls::default_installer();
+                    for language in uncovered {
+                        status_by_name.insert(language.name(), installer.status_for(language));
+                    }
+                }
+            } else {
+                let installer = crate::ensure_ls::default_installer();
+                status_by_name = installer
+                    .probed_statuses()
+                    .into_iter()
+                    .map(|(lang, status)| (lang.name(), status))
+                    .collect();
+            }
             let mut rows: Vec<_> = totals
                 .into_iter()
                 .map(|(language, (files, loc))| {
@@ -10822,6 +10866,53 @@ mod tests {
             text.contains("LSP status: Ready = host language server running"),
             "legend follows the host pool: {text}"
         );
+    }
+
+    /// `lsp.json` maps `.tsx` to the LSP language id `typescriptreact`; the row
+    /// is keyed by `Language::name()` (`tsx`), so the id must be normalized for
+    /// the host status to reach the `tsx` row.
+    #[test]
+    fn get_languages_maps_react_language_ids_to_astrolabe_names() {
+        let dir = unique_temp_dir();
+        std::fs::write(
+            dir.join("app.tsx"),
+            "export function App() {\n    return <div />;\n}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("main.py"), "print('hi')\n").unwrap();
+        let mut server = AstrolabeServer::new_with_cache_budget(dir.clone(), 8 * 1024 * 1024);
+        let index = crate::index::build(&dir).expect("index");
+        *server.primary.state.write().unwrap() = IndexState::Ready(Arc::new(index));
+        server.structured_output = false;
+        let result = server.get_lang(Parameters(BudgetOnly {
+            root: None,
+            index_root: None,
+            budget_tokens: 2000,
+            host_lsp: Some(vec![HostLspServer {
+                name: "typescript".into(),
+                command: "typescript-language-server".into(),
+                languages: vec!["typescriptreact".into(), "typescript".into()],
+                running: true,
+            }]),
+        }));
+        let text = result.content[0].as_text().unwrap().text.as_str();
+        assert!(
+            text.contains("tsx:") && text.contains("Ready (host: typescript)"),
+            "the typescriptreact id must reach the tsx row: {text}"
+        );
+        let tsx_line = text
+            .lines()
+            .find(|line| line.starts_with("tsx:"))
+            .unwrap_or_else(|| panic!("no tsx row: {text}"));
+        assert!(
+            tsx_line.contains("Ready (host: typescript)"),
+            "typescriptreact must normalize to tsx: {tsx_line}"
+        );
+        assert!(
+            tsx_line.contains("1 files") && !tsx_line.contains("typescriptreact"),
+            "host ids are mapped onto canonical rows: {tsx_line}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Empty host list keeps the PATH-probe column (astrolabe fallback).
@@ -15328,6 +15419,34 @@ mod mcp_routing_tests {
         })));
         assert!(counted.contains("1 hit / 1 file"), "{counted}");
         assert!(!counted.contains("a.py:2:"), "{counted}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Building-time text scan uses the session's scan gates, so a session
+    /// built with `respect_gitignore = false` sees ignored files before Ready
+    /// just as it does after the index is published.
+    #[test]
+    fn building_scan_follows_the_session_gitignore_policy() {
+        let dir = tmp("building-gitignore");
+        std::fs::write(dir.join(".gitignore"), "ignored.py\n").unwrap();
+        std::fs::write(dir.join("ignored.py"), "needle_text = 1\n").unwrap();
+        // Never call start_indexing: the session stays in Building.
+        let knobs = crate::knobs::McpKnobs {
+            respect_gitignore: false,
+            ..quiet_knobs()
+        };
+        let mut server = AstrolabeServer::new_with_knobs(dir.clone(), knobs, 8 << 20);
+        server.structured_output = false;
+        let out = text(&server.search_code(Parameters(search_params("needle_text"))));
+        assert!(
+            out.contains("ignored.py:1:") && out.contains("1 hits / 1 files"),
+            "respect_gitignore=false must reach the Building scan: {out}"
+        );
+        // With the ignore file respected the same workspace stays hidden.
+        let mut respecting = AstrolabeServer::new_with_knobs(dir.clone(), quiet_knobs(), 8 << 20);
+        respecting.structured_output = false;
+        let out = text(&respecting.search_code(Parameters(search_params("needle_text"))));
+        assert!(!out.contains("ignored.py"), "{out}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
