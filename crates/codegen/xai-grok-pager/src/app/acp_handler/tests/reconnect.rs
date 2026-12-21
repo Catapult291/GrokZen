@@ -1141,3 +1141,51 @@
         );
         assert_eq!(app.agents.get(&id).unwrap_or_else(|| panic!("missing map entry")).last_applied_event_seq, Some(8));
     }
+
+    #[test]
+    fn estimate_peak_holds_until_compaction_reset() {
+        // High-water: a turn's estimate peak (meta.totalTokens = confirmed +
+        // bytes/4 delta) must survive a lower confirmed read, and only a real
+        // reset (AutoCompactCompleted) moves the bar down.
+        let mut app = make_app_with_agent("sess-ctx3");
+        let id = AgentId(0);
+
+        let _ = handle(
+            make_token_notification_with_event("sess-ctx3", 120_000, "sess-ctx3-3"),
+            &mut app,
+        );
+        assert_eq!(
+            app.agents.get(&id).unwrap_or_else(|| panic!("missing map entry")).context_state.as_ref().map(|c| c.used),
+            Some(120_000),
+        );
+
+        // Confirmed count below the estimate peak: the bar stays at the peak.
+        let _ = handle(
+            make_token_notification_with_event("sess-ctx3", 105_000, "sess-ctx3-8"),
+            &mut app,
+        );
+        assert_eq!(
+            app.agents.get(&id).unwrap_or_else(|| panic!("missing map entry")).context_state.as_ref().map(|c| c.used),
+            Some(120_000),
+            "a lower confirmed count must not regress the estimate peak"
+        );
+
+        // Compaction completion is a legitimate reset and moves the bar down.
+        let _ = handle(
+            make_ext_session_notification(
+                "sess-ctx3",
+                XaiSessionUpdate::AutoCompactCompleted {
+                    tokens_before: Some(120_000),
+                    tokens_after: 25_000,
+                    elapsed_ms: Some(300),
+                    summary_preview: None,
+                },
+            ),
+            &mut app,
+        );
+        assert_eq!(
+            app.agents.get(&id).unwrap_or_else(|| panic!("missing map entry")).context_state.as_ref().map(|c| c.used),
+            Some(25_000),
+            "compaction completion must reset the high-water"
+        );
+    }

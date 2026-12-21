@@ -42,10 +42,15 @@ pub(super) fn refresh_context_used(view: &mut AgentView, used: u64) {
 /// Context-bar refresh carried by a compaction lifecycle update, if any.
 /// `AutoCompactStarted` carries the count the trigger fired on, and the banner percentage derives from it.
 /// Without this refresh the bar shows the stale pre-turn number right next to the "N% full" banner.
+/// Started is an estimate peak: it rides the high-water path. Completed is a
+/// legitimate reset and bypasses the high-water via [`AgentView::reset_context_used`].
 pub(super) fn compaction_context_refresh(update: &XaiSessionUpdate) -> Option<u64> {
     match update {
         XaiSessionUpdate::AutoCompactStarted { tokens_used, .. } => Some(*tokens_used),
-        XaiSessionUpdate::AutoCompactCompleted { tokens_after, .. } => Some(*tokens_after),
+        // Completed is handled by the forced-reset arm in
+        // `apply_compaction_or_retry_update`; returning `None` here keeps the
+        // generic `Some` arm from double-writing through the high-water path.
+        XaiSessionUpdate::AutoCompactCompleted { .. } => None,
         _ => None,
     }
 }
@@ -1647,6 +1652,14 @@ fn apply_compaction_or_retry_update(
     );
     if let Some(used) = compaction_context_refresh(update) {
         refresh_context_used(agent, used);
+    }
+    if let XaiSessionUpdate::AutoCompactCompleted { tokens_after, .. } = update {
+        let total = agent
+            .session
+            .models
+            .get_context_window()
+            .unwrap_or_else(|| agent.context_state.as_ref().map(|c| c.total).unwrap_or(0));
+        agent.reset_context_used(*tokens_after, total);
     }
     match update {
         XaiSessionUpdate::AutoCompactStarted { reason, .. } => {

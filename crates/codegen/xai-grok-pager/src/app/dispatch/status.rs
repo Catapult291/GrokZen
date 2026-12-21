@@ -24,6 +24,14 @@ pub(super) fn dispatch_share_session(app: &mut AppView) -> Vec<Effect> {
 /// `0` is reserved for background refreshes (minimal-mode paths, startup/login `FetchAppBilling`), which never settle a modal.
 static USAGE_FETCH_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// `ShowContextInfo` nonce for the post-rewind fresh-count fetch.
+/// `handle_context_info_complete` bypasses the high-water and the
+/// stale-modal guard for exactly this fetch, so the bar reflects the
+/// truncated conversation at once. Starts at `u64::MAX` and counts down so
+/// it never collides with the `USAGE_FETCH_NONCE` sequence (which counts up
+/// from 1) or the background `0`.
+pub(crate) const REWIND_CONTEXT_INFO_NONCE: u64 = u64::MAX;
+
 fn next_usage_fetch_nonce() -> u64 {
     USAGE_FETCH_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
@@ -726,15 +734,28 @@ pub(super) fn handle_context_info_complete(
         if agent.session.session_id.as_ref() != Some(session_id) {
             return vec![];
         }
-        // A reply from a previous modal open must not touch anything, not even the agent's context mirrors, which a fresher reply already set
-        if let Some(state) = usage_modal_state_mut(agent)
+        let is_rewind_refresh = nonce == REWIND_CONTEXT_INFO_NONCE;
+        // A reply from a previous modal open must not touch anything, not even the agent's context mirrors, which a fresher reply already set.
+        // The rewind refresh (nonce 0, no modal) is exempt: it is the
+        // fresh-after-truncate read the pager asked for, not a stale modal reply.
+        if !is_rewind_refresh
+            && let Some(state) = usage_modal_state_mut(agent)
             && state.fetch_nonce != nonce
         {
             return vec![];
         }
         let model = info.data.model.as_deref().unwrap_or("unknown").to_string();
         let snapshot = info.data.context;
-        agent.apply_full_context_info(snapshot.clone());
+        // Rewind (nonce 0, no modal) is a legitimate reset: the conversation
+        // shrank, so bypass the high-water and let the fresh count land.
+        // Modal/usage snapshots (nonce != 0) keep the high-water guard in
+        // `apply_full_context_info` so an in-flight estimate peak survives a
+        // stale confirmed read.
+        if is_rewind_refresh {
+            agent.reset_context_used(snapshot.used, snapshot.total);
+        } else {
+            agent.apply_full_context_info(snapshot.clone());
+        }
         if let Some(state) = usage_modal_state_mut(agent) {
             state.context = Some(
                 crate::scrollback::blocks::ContextInfoBlock::new_with_locale(

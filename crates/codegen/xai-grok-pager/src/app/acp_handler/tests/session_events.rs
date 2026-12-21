@@ -1033,7 +1033,7 @@
     #[test]
     fn compaction_lifecycle_refreshes_context_bar_from_trigger_counts() {
         // Started refreshes with the count the trigger fired on; the banner percentage derives from it
-        // Completed refreshes with the post-compact count
+        // Completed bypasses this helper (forced reset via `reset_context_used`);
         // Failed/Cancelled carry no count; the next meta.totalTokens restamps
         let started = XaiSessionUpdate::AutoCompactStarted {
             tokens_used: 460_231,
@@ -1048,7 +1048,7 @@
             elapsed_ms: Some(500),
             summary_preview: None,
         };
-        assert_eq!(compaction_context_refresh(&completed), Some(21_502));
+        assert_eq!(compaction_context_refresh(&completed), None);
         let failed = XaiSessionUpdate::AutoCompactFailed { error: "e".into() };
         assert_eq!(compaction_context_refresh(&failed), None);
         let cancelled = XaiSessionUpdate::AutoCompactCancelled {

@@ -492,7 +492,20 @@ pub(super) fn dispatch_rewind_success(
     agent.rewind_points = None;
     agent.scrollback.goto_bottom();
 
-    vec![]
+    // Conversation shrank: clear the bar at once, then ask the shell for the
+    // fresh count. The high-water in `apply_context_used` would otherwise hold
+    // the pre-rewind peak until the next turn's notification arrives.
+    agent.context_state = None;
+    let Some(session_id) = agent.session.session_id.clone() else {
+        return vec![];
+    };
+    vec![crate::app::actions::Effect::ShowContextInfo {
+        agent_id,
+        session_id,
+        // Rewind-refresh marker: `handle_context_info_complete` bypasses the
+        // high-water and the stale-modal guard for exactly this fetch.
+        nonce: crate::app::dispatch::status::REWIND_CONTEXT_INFO_NONCE,
+    }]
 }
 
 // TaskResult handlers.

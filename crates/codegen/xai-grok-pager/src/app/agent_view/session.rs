@@ -45,6 +45,7 @@ impl AgentView {
             self.deferred_subagent_finishes.clear();
             self.clear_minimal_btw_lifecycle();
             self.clear_kept_plan();
+            self.context_state = None;
         }
         self.session.session_id = Some(session_id);
         self.session_starting_since = None;
@@ -82,6 +83,7 @@ impl AgentView {
             self.deferred_subagent_finishes.clear();
             self.clear_minimal_btw_lifecycle();
             self.clear_kept_plan();
+            self.context_state = None;
         }
     }
     /// Record a prompt id this client originated (sent to the agent as the turn driver).
@@ -673,6 +675,7 @@ impl AgentView {
             workflow_runs: std::mem::take(&mut self.workflow_runs),
             workflow_run_revisions: std::mem::take(&mut self.workflow_run_revisions),
             cleared_workflow_runs: std::mem::take(&mut self.cleared_workflow_runs),
+            context_state: self.context_state.take(),
         }
     }
     /// Put a taken [`ReplayRebuiltState`] back: the counterpart of [`Self::take_replay_rebuilt_state`].
@@ -690,6 +693,7 @@ impl AgentView {
         self.workflow_runs = taken.workflow_runs;
         self.workflow_run_revisions = taken.workflow_run_revisions;
         self.cleared_workflow_runs = taken.cleared_workflow_runs;
+        self.context_state = taken.context_state;
     }
     /// Open a reconnect reload window: stash the current transcript/tracker and point the live fields at fresh state for the `session/load` replay.
     /// The transcript is NOT cleared; it stays recoverable until [`finish_session_reload`](Self::finish_session_reload) decides the outcome.
@@ -1256,16 +1260,33 @@ impl AgentView {
     /// Update context state with a full snapshot from live callers.
     ///
     /// No-op for gateway/chat-kind sessions: local GetSessionInfo / sampler breakdowns must not populate the context bar (remote owns context).
+    /// High-water: the bar never regresses inside one binding epoch — a snapshot with a
+    /// smaller `used` than the displayed value keeps the displayed value (the
+    /// `a -> b` estimate-to-confirmed dip). Legitimate resets (compaction,
+    /// rewind, session rebind) go through [`Self::reset_context_used`].
     pub fn apply_full_context_info(&mut self, next: xai_grok_shell::session::ContextInfo) {
         if self.chat_kind {
             self.context_state = None;
             return;
         }
-        self.context_state = Some(next);
+        match self.context_state.as_mut() {
+            Some(cur) if next.used < cur.used => {
+                cur.total = next.total.max(cur.total);
+                cur.usage_pct = xai_token_estimation::usage_percentage_u8(cur.used, cur.total);
+                cur.free_tokens = xai_token_estimation::free_tokens(cur.total, cur.used);
+            }
+            _ => {
+                self.context_state = Some(next);
+            }
+        }
     }
     /// Update context state from a streaming notification carrying only `used` and `total` fields.
     ///
     /// No-op for gateway/chat-kind sessions (same policy as [`Self::apply_full_context_info`]).
+    /// High-water: `used` only moves up; `total` still follows the newest
+    /// nonzero report so window switches resize the denominator immediately.
+    /// Callers that must move the bar down (compaction completion, rewind,
+    /// session rebind) use [`Self::reset_context_used`].
     pub fn apply_context_used(&mut self, used: u64, total: u64) {
         if self.chat_kind {
             self.context_state = None;
@@ -1278,12 +1299,13 @@ impl AgentView {
         };
         match self.context_state.as_mut() {
             Some(snap) => {
-                snap.used = used;
+                snap.used = snap.used.max(used);
                 if total > 0 {
                     snap.total = total;
                 }
-                snap.usage_pct = xai_token_estimation::usage_percentage_u8(used, snap.total);
-                snap.free_tokens = xai_token_estimation::free_tokens(snap.total, used);
+                snap.usage_pct =
+                    xai_token_estimation::usage_percentage_u8(snap.used, snap.total);
+                snap.free_tokens = xai_token_estimation::free_tokens(snap.total, snap.used);
             }
             None => {
                 self.context_state = Some(xai_grok_shell::session::ContextInfo::from_notification(
@@ -1291,6 +1313,22 @@ impl AgentView {
                 ));
             }
         }
+    }
+    /// Forced `used` reset for legitimate drops: compaction completion, rewind
+    /// truncation, and session rebind. Every other writer is high-water.
+    pub fn reset_context_used(&mut self, used: u64, total: u64) {
+        if self.chat_kind {
+            self.context_state = None;
+            return;
+        }
+        let total = if total > 0 {
+            total
+        } else {
+            self.context_state.as_ref().map(|s| s.total).unwrap_or(0)
+        };
+        self.context_state = Some(xai_grok_shell::session::ContextInfo::from_notification(
+            used, total,
+        ));
     }
     /// Rescales the context meter to the current window until the agent reports the next size.
     pub(crate) fn refresh_context_total(&mut self) {

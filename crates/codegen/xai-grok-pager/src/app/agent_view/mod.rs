@@ -674,6 +674,7 @@ pub(crate) struct ReplayRebuiltState {
     pub(crate) workflow_runs: Vec<crate::views::workflows::WorkflowRunSnapshot>,
     pub(crate) workflow_run_revisions: std::collections::HashMap<String, u64>,
     pub(crate) cleared_workflow_runs: std::collections::HashSet<String>,
+    pub(crate) context_state: Option<xai_grok_shell::session::ContextInfo>,
 }
 /// Lifecycle of the inline plugin CTA. `Hidden`/`Matched` cover the idle and prompt-matched states; `Installing`/`Installed`/`Error` cover an in-TUI install triggered from the CTA. `AwaitingReload`/`AwaitingMcps` cover the post-install branch (reload plugins, then read MCP servers); a needs-auth result hands the user into the Extensions modal and settles back to `Hidden`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
