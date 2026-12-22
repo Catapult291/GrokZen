@@ -89,26 +89,15 @@ impl GrokRequestHeaders<'_> {
     }
 }
 
-/// Deserialize a Responses SSE event, stripping unknown tools, backfilling a missing `arguments` field, and rewriting terminal `total_tokens` from `context_details`.
+/// Deserialize a Responses SSE event, stripping unknown tools, backfilling missing required fields, and rewriting terminal `total_tokens` from `context_details`.
 pub(crate) fn deserialize_response_event(data: &str) -> Result<rs::ResponseStreamEvent> {
     let mut event = match serde_json::from_str::<rs::ResponseStreamEvent>(data) {
         Ok(event) => event,
         Err(first_err) => {
-            // Try sanitizing: parse as Value, strip unknown tools, backfill missing arguments, retry.
+            // Try sanitizing: parse as Value, strip unknown tools, backfill missing fields, retry.
             if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(data) {
-                // Strip tools that async_openai's rs::Tool can't deserialize (e.g., xAI-specific "x_search")
-                // Instead of maintaining a hardcoded allowlist, try deserializing each tool entry; if it fails, drop it
-                if let Some(tools) = value
-                    .pointer_mut("/response/tools")
-                    .and_then(|v| v.as_array_mut())
-                {
-                    tools.retain(|t| serde_json::from_value::<rs::Tool>(t.clone()).is_ok());
-                }
-                // cline-pass/mimo intermittently omits `arguments` on a function_call item; async-openai's
-                // structs make it required, so one bad item used to fail the whole stream with
-                // `missing field \`arguments\``. Default it to empty: the tool-input layer then reports a
-                // per-call parse error instead of a terminal response error (same policy as the chat backend).
-                backfill_missing_arguments(&mut value);
+                strip_unknown_response_tools(&mut value);
+                backfill_missing_responses_fields(&mut value);
                 truncate_integral_float_epochs(&mut value);
                 if let Ok(mut event) = serde_json::from_value::<rs::ResponseStreamEvent>(value) {
                     apply_terminal_event_overrides(&mut event, data);
@@ -127,15 +116,29 @@ pub(crate) fn deserialize_response_event(data: &str) -> Result<rs::ResponseStrea
     Ok(event)
 }
 
-/// Type tags whose async-openai structs declare `pub arguments: String` without a serde default.
-/// Three live at the output-item layer (`OutputItem` / `ItemResourceItem`, tag = `type`); two are stream events.
-const ARGUMENTS_REQUIRED_TYPE_TAGS: &[&str] = &[
-    "function_call",
-    "mcp_call",
-    "mcp_approval_request",
-    "response.function_call_arguments.done",
-    "response.mcp_call_arguments.done",
-];
+/// Deserialize a non-streaming Responses body with the same lenient backfill used for SSE events.
+pub(crate) fn deserialize_response_object(
+    data: &[u8],
+) -> std::result::Result<rs::Response, serde_json::Error> {
+    let mut value = serde_json::from_slice::<serde_json::Value>(data)?;
+    strip_unknown_response_tools(&mut value);
+    if let Some(object) = value.as_object_mut() {
+        backfill_response_object(object);
+    }
+    backfill_missing_responses_fields(&mut value);
+    truncate_integral_float_epochs(&mut value);
+    serde_json::from_value::<rs::Response>(value)
+}
+
+/// Strip tools that async-openai's `rs::Tool` can't deserialize (e.g. xAI-specific `x_search`).
+/// Instead of maintaining a hardcoded allowlist, try deserializing each tool entry; if it fails, drop it.
+fn strip_unknown_response_tools(value: &mut serde_json::Value) {
+    for pointer in ["/response/tools", "/tools"] {
+        if let Some(tools) = value.pointer_mut(pointer).and_then(|v| v.as_array_mut()) {
+            tools.retain(|t| serde_json::from_value::<rs::Tool>(t.clone()).is_ok());
+        }
+    }
+}
 
 /// Wire fields that async-openai's Responses types parse as strict `u64` but some OpenAI-compatible
 /// upstreams emit as a float (`"created_at": 1795364621.0`); strict parsing fails the whole event
@@ -171,27 +174,564 @@ fn truncate_integral_float_epochs(value: &mut serde_json::Value) {
     }
 }
 
-/// Insert `"arguments": ""` on any tagged object that requires the field but omits it, walking the whole
-/// event so `output_item.added` / `output_item.done`, `response.output[]` on terminal events, and the
-/// `*_arguments.done` event itself are all covered. Objects that carry the field are left untouched.
-fn backfill_missing_arguments(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(map) => {
-            if let Some(tag) = map.get("type").and_then(|t| t.as_str()) {
-                if ARGUMENTS_REQUIRED_TYPE_TAGS.contains(&tag) && !map.contains_key("arguments") {
-                    map.insert(
-                        "arguments".to_string(),
-                        serde_json::Value::String(String::new()),
-                    );
+fn fill_if_absent(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    default: serde_json::Value,
+) {
+    if !map.contains_key(key) || map.get(key).is_some_and(serde_json::Value::is_null) {
+        map.insert(key.to_string(), default);
+    }
+}
+
+fn fill_string(map: &mut serde_json::Map<String, serde_json::Value>, key: &str) {
+    fill_if_absent(map, key, serde_json::Value::String(String::new()));
+}
+
+fn fill_zero(map: &mut serde_json::Map<String, serde_json::Value>, key: &str) {
+    fill_if_absent(map, key, serde_json::json!(0));
+}
+
+fn fill_array(map: &mut serde_json::Map<String, serde_json::Value>, key: &str) {
+    fill_if_absent(map, key, serde_json::Value::Array(Vec::new()));
+}
+
+fn ensure_object<'a>(
+    map: &'a mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<&'a mut serde_json::Map<String, serde_json::Value>> {
+    if !matches!(map.get(key), Some(serde_json::Value::Object(_))) {
+        map.insert(
+            key.to_string(),
+            serde_json::Value::Object(serde_json::Map::new()),
+        );
+    }
+    map.get_mut(key).and_then(serde_json::Value::as_object_mut)
+}
+
+fn backfill_response_object(map: &mut serde_json::Map<String, serde_json::Value>) {
+    fill_zero(map, "created_at");
+    fill_string(map, "id");
+    fill_string(map, "model");
+    fill_if_absent(map, "object", serde_json::json!("response"));
+    fill_array(map, "output");
+    let default_status = if map.contains_key("incomplete_details") {
+        "incomplete"
+    } else if map.contains_key("error") {
+        "failed"
+    } else {
+        "completed"
+    };
+    fill_if_absent(map, "status", serde_json::json!(default_status));
+}
+
+fn backfill_usage_object(value: &mut serde_json::Value) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    fill_zero(map, "input_tokens");
+    fill_zero(map, "output_tokens");
+    fill_zero(map, "total_tokens");
+    if let Some(details) = ensure_object(map, "input_tokens_details") {
+        fill_zero(details, "cached_tokens");
+    }
+    if let Some(details) = ensure_object(map, "output_tokens_details") {
+        fill_zero(details, "reasoning_tokens");
+    }
+}
+
+fn backfill_mcp_list_tools(map: &mut serde_json::Map<String, serde_json::Value>) {
+    fill_string(map, "id");
+    fill_string(map, "server_label");
+    fill_array(map, "tools");
+    let Some(tools) = map
+        .get_mut("tools")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for tool in tools {
+        if !matches!(tool, serde_json::Value::Object(_)) {
+            *tool = serde_json::json!({ "name": "", "input_schema": {} });
+            continue;
+        }
+        if let Some(object) = tool.as_object_mut() {
+            fill_string(object, "name");
+            fill_if_absent(object, "input_schema", serde_json::json!({}));
+        }
+    }
+}
+
+fn backfill_web_search_call(map: &mut serde_json::Map<String, serde_json::Value>) {
+    fill_string(map, "id");
+    fill_if_absent(map, "status", serde_json::json!("completed"));
+    fill_if_absent(
+        map,
+        "action",
+        serde_json::json!({ "type": "search", "query": "" }),
+    );
+    let Some(action) = map
+        .get_mut("action")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    fill_if_absent(action, "type", serde_json::json!("search"));
+    let action_type = action
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    match action_type.as_str() {
+        "search" => fill_string(action, "query"),
+        "find" | "find_in_page" => {
+            fill_string(action, "url");
+            fill_string(action, "pattern");
+        }
+        _ => {}
+    }
+}
+
+fn backfill_computer_call(map: &mut serde_json::Map<String, serde_json::Value>) {
+    fill_string(map, "call_id");
+    fill_string(map, "id");
+    fill_array(map, "pending_safety_checks");
+    if let Some(check_items) = map
+        .get_mut("pending_safety_checks")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for check in check_items {
+            if !matches!(check, serde_json::Value::Object(_)) {
+                *check = serde_json::json!({ "id": "" });
+                continue;
+            }
+            if let Some(object) = check.as_object_mut() {
+                fill_string(object, "id");
+            }
+        }
+    }
+    fill_if_absent(map, "status", serde_json::json!("completed"));
+    fill_if_absent(map, "action", serde_json::json!({ "type": "wait" }));
+    let Some(action) = map
+        .get_mut("action")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    fill_if_absent(action, "type", serde_json::json!("wait"));
+    let action_type = action
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    match action_type.as_str() {
+        "click" => {
+            fill_if_absent(action, "button", serde_json::json!("left"));
+            fill_zero(action, "x");
+            fill_zero(action, "y");
+        }
+        "double_click" | "move" => {
+            fill_zero(action, "x");
+            fill_zero(action, "y");
+        }
+        "drag" => {
+            fill_array(action, "path");
+            if let Some(points) = action
+                .get_mut("path")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for point in points {
+                    if !matches!(point, serde_json::Value::Object(_)) {
+                        *point = serde_json::json!({ "x": 0, "y": 0 });
+                        continue;
+                    }
+                    if let Some(object) = point.as_object_mut() {
+                        fill_zero(object, "x");
+                        fill_zero(object, "y");
+                    }
                 }
             }
-            for child in map.values_mut() {
-                backfill_missing_arguments(child);
+        }
+        "keypress" => fill_array(action, "keys"),
+        "scroll" => {
+            fill_zero(action, "scroll_x");
+            fill_zero(action, "scroll_y");
+            fill_zero(action, "x");
+            fill_zero(action, "y");
+        }
+        "type" => fill_string(action, "text"),
+        _ => {}
+    }
+}
+
+fn backfill_local_shell_call(map: &mut serde_json::Map<String, serde_json::Value>) {
+    fill_string(map, "call_id");
+    fill_string(map, "id");
+    fill_if_absent(map, "status", serde_json::json!("completed"));
+    fill_if_absent(
+        map,
+        "action",
+        serde_json::json!({ "command": [], "env": {} }),
+    );
+    let Some(action) = map
+        .get_mut("action")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    fill_array(action, "command");
+    fill_if_absent(action, "env", serde_json::json!({}));
+}
+
+fn backfill_shell_call(map: &mut serde_json::Map<String, serde_json::Value>) {
+    fill_string(map, "id");
+    fill_string(map, "call_id");
+    fill_if_absent(map, "status", serde_json::json!("completed"));
+    fill_if_absent(map, "action", serde_json::json!({ "commands": [] }));
+    let Some(action) = map
+        .get_mut("action")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    fill_array(action, "commands");
+}
+
+fn backfill_shell_call_output(map: &mut serde_json::Map<String, serde_json::Value>) {
+    fill_string(map, "id");
+    fill_string(map, "call_id");
+    fill_array(map, "output");
+    let Some(items) = map
+        .get_mut("output")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for item in items {
+        if !matches!(item, serde_json::Value::Object(_)) {
+            *item =
+                serde_json::json!({ "stdout": "", "stderr": "", "type": "exit", "exit_code": 0 });
+            continue;
+        }
+        let Some(object) = item.as_object_mut() else {
+            continue;
+        };
+        fill_string(object, "stdout");
+        fill_string(object, "stderr");
+        fill_if_absent(object, "type", serde_json::json!("exit"));
+        if object.get("type").and_then(serde_json::Value::as_str) == Some("exit") {
+            fill_zero(object, "exit_code");
+        }
+    }
+}
+
+fn backfill_apply_patch_call(map: &mut serde_json::Map<String, serde_json::Value>) {
+    fill_string(map, "id");
+    fill_string(map, "call_id");
+    fill_if_absent(map, "status", serde_json::json!("completed"));
+    fill_if_absent(
+        map,
+        "operation",
+        serde_json::json!({ "type": "create_file", "path": "", "diff": "" }),
+    );
+    let Some(operation) = map
+        .get_mut("operation")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    fill_if_absent(operation, "type", serde_json::json!("create_file"));
+    let operation_type = operation
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    match operation_type.as_str() {
+        "create_file" | "update_file" => {
+            fill_string(operation, "path");
+            fill_string(operation, "diff");
+        }
+        "delete_file" => fill_string(operation, "path"),
+        _ => {}
+    }
+}
+
+fn backfill_event_fields(map: &mut serde_json::Map<String, serde_json::Value>, tag: &str) {
+    fill_zero(map, "sequence_number");
+    match tag {
+        "response.created"
+        | "response.in_progress"
+        | "response.completed"
+        | "response.failed"
+        | "response.incomplete"
+        | "response.queued" => {
+            fill_if_absent(map, "response", serde_json::json!({}));
+        }
+        "response.output_item.added" | "response.output_item.done" => {
+            fill_zero(map, "output_index");
+            fill_if_absent(
+                map,
+                "item",
+                serde_json::json!({ "type": "message", "id": "", "role": "assistant", "content": [], "status": "completed" }),
+            );
+        }
+        "response.content_part.added" | "response.content_part.done" => {
+            fill_string(map, "item_id");
+            fill_zero(map, "output_index");
+            fill_zero(map, "content_index");
+            fill_if_absent(
+                map,
+                "part",
+                serde_json::json!({ "type": "output_text", "text": "", "annotations": [] }),
+            );
+        }
+        "response.output_text.delta"
+        | "response.refusal.delta"
+        | "response.reasoning_text.delta" => {
+            fill_string(map, "item_id");
+            fill_zero(map, "output_index");
+            fill_zero(map, "content_index");
+            fill_string(map, "delta");
+        }
+        "response.output_text.done" | "response.reasoning_text.done" => {
+            fill_string(map, "item_id");
+            fill_zero(map, "output_index");
+            fill_zero(map, "content_index");
+            fill_string(map, "text");
+        }
+        "response.refusal.done" => {
+            fill_string(map, "item_id");
+            fill_zero(map, "output_index");
+            fill_zero(map, "content_index");
+            fill_string(map, "refusal");
+        }
+        "response.function_call_arguments.delta" => {
+            fill_string(map, "item_id");
+            fill_zero(map, "output_index");
+            fill_string(map, "delta");
+        }
+        "response.function_call_arguments.done" => {
+            fill_string(map, "item_id");
+            fill_zero(map, "output_index");
+            fill_string(map, "arguments");
+        }
+        "response.reasoning_summary_part.added" | "response.reasoning_summary_part.done" => {
+            fill_string(map, "item_id");
+            fill_zero(map, "output_index");
+            fill_zero(map, "summary_index");
+            fill_if_absent(
+                map,
+                "part",
+                serde_json::json!({ "type": "summary_text", "text": "" }),
+            );
+        }
+        "response.reasoning_summary_text.delta" => {
+            fill_string(map, "item_id");
+            fill_zero(map, "output_index");
+            fill_zero(map, "summary_index");
+            fill_string(map, "delta");
+        }
+        "response.reasoning_summary_text.done" => {
+            fill_string(map, "item_id");
+            fill_zero(map, "output_index");
+            fill_zero(map, "summary_index");
+            fill_string(map, "text");
+        }
+        "response.mcp_call_arguments.delta"
+        | "response.code_interpreter_call_code.delta"
+        | "response.custom_tool_call_input.delta" => {
+            fill_zero(map, "output_index");
+            fill_string(map, "item_id");
+            fill_string(map, "delta");
+        }
+        "response.mcp_call_arguments.done" => {
+            fill_zero(map, "output_index");
+            fill_string(map, "item_id");
+            fill_string(map, "arguments");
+        }
+        "response.code_interpreter_call_code.done" => {
+            fill_zero(map, "output_index");
+            fill_string(map, "item_id");
+            fill_string(map, "code");
+        }
+        "response.custom_tool_call_input.done" => {
+            fill_zero(map, "output_index");
+            fill_string(map, "item_id");
+            fill_string(map, "input");
+        }
+        "response.image_generation_call.partial_image" => {
+            fill_zero(map, "output_index");
+            fill_string(map, "item_id");
+            fill_zero(map, "partial_image_index");
+            fill_string(map, "partial_image_b64");
+        }
+        "response.output_text.annotation.added" => {
+            fill_zero(map, "output_index");
+            fill_zero(map, "content_index");
+            fill_zero(map, "annotation_index");
+            fill_string(map, "item_id");
+            fill_if_absent(map, "annotation", serde_json::json!({}));
+        }
+        "error" => {
+            fill_string(map, "message");
+        }
+        // Remaining `response.*` events are progress/completion notifications carrying
+        // `sequence_number`, `output_index`, and `item_id` only.
+        _ if tag.starts_with("response.") => {
+            fill_zero(map, "output_index");
+            fill_string(map, "item_id");
+        }
+        _ => {}
+    }
+}
+
+fn backfill_tagged_fields(map: &mut serde_json::Map<String, serde_json::Value>, tag: &str) {
+    if tag.starts_with("response.") || tag == "error" {
+        backfill_event_fields(map, tag);
+        return;
+    }
+    match tag {
+        "output_text" => {
+            fill_array(map, "annotations");
+            fill_string(map, "text");
+        }
+        "refusal" => fill_string(map, "refusal"),
+        "summary_text" | "reasoning_text" => fill_string(map, "text"),
+        "message" => {
+            fill_array(map, "content");
+            fill_string(map, "id");
+            fill_if_absent(map, "role", serde_json::json!("assistant"));
+            fill_if_absent(map, "status", serde_json::json!("completed"));
+        }
+        "function_call" => {
+            fill_string(map, "arguments");
+            fill_string(map, "call_id");
+            fill_string(map, "name");
+        }
+        "custom_tool_call" => {
+            fill_string(map, "call_id");
+            fill_string(map, "input");
+            fill_string(map, "name");
+            fill_string(map, "id");
+        }
+        "reasoning" => {
+            fill_string(map, "id");
+            fill_array(map, "summary");
+            if let Some(items) = map
+                .get_mut("summary")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for item in items {
+                    if !matches!(item, serde_json::Value::Object(_)) {
+                        *item = serde_json::json!({ "type": "summary_text", "text": "" });
+                        continue;
+                    }
+                    if let Some(object) = item.as_object_mut() {
+                        fill_if_absent(object, "type", serde_json::json!("summary_text"));
+                    }
+                }
+            }
+            if let Some(items) = map
+                .get_mut("content")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for item in items {
+                    if let Some(object) = item.as_object_mut() {
+                        fill_string(object, "text");
+                    }
+                }
+            }
+        }
+        "mcp_call" | "mcp_approval_request" => {
+            fill_string(map, "arguments");
+            fill_string(map, "id");
+            fill_string(map, "name");
+            fill_string(map, "server_label");
+        }
+        "mcp_list_tools" => backfill_mcp_list_tools(map),
+        "file_search_call" => {
+            fill_string(map, "id");
+            fill_array(map, "queries");
+            fill_if_absent(map, "status", serde_json::json!("completed"));
+        }
+        "web_search_call" => backfill_web_search_call(map),
+        "computer_call" => backfill_computer_call(map),
+        "image_generation_call" => {
+            fill_string(map, "id");
+            fill_if_absent(map, "status", serde_json::json!("completed"));
+        }
+        "code_interpreter_call" => {
+            fill_string(map, "container_id");
+            fill_string(map, "id");
+            fill_if_absent(map, "status", serde_json::json!("completed"));
+        }
+        "local_shell_call" => backfill_local_shell_call(map),
+        "shell_call" => backfill_shell_call(map),
+        "shell_call_output" => backfill_shell_call_output(map),
+        "apply_patch_call" => backfill_apply_patch_call(map),
+        "apply_patch_call_output" => {
+            fill_string(map, "id");
+            fill_string(map, "call_id");
+            fill_if_absent(map, "status", serde_json::json!("completed"));
+        }
+        "compaction" => {
+            fill_string(map, "id");
+            fill_string(map, "encrypted_content");
+        }
+        _ => {}
+    }
+}
+
+/// Recursively backfill required fields that async-openai's Responses structs declare without
+/// serde defaults. Some OpenAI-compatible upstreams omit fields that are optional in their own
+/// wire format (`annotations` on `output_text`, `arguments` on function calls, ...), which makes
+/// strict deserialization fail the whole stream/response with `missing field \`...\``.
+/// Only absent or null required fields are filled; values already present are left untouched.
+fn backfill_missing_responses_fields(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(tag) = map
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+            {
+                backfill_tagged_fields(map, &tag);
+            }
+            for (key, child) in map.iter_mut() {
+                match key.as_str() {
+                    "usage" => {
+                        backfill_usage_object(child);
+                        backfill_missing_responses_fields(child);
+                    }
+                    "error" => {
+                        if let Some(error) = child.as_object_mut() {
+                            fill_string(error, "code");
+                            fill_string(error, "message");
+                        }
+                        backfill_missing_responses_fields(child);
+                    }
+                    "incomplete_details" => {
+                        if let Some(details) = child.as_object_mut() {
+                            fill_string(details, "reason");
+                        }
+                        backfill_missing_responses_fields(child);
+                    }
+                    "response" => {
+                        if !matches!(child, serde_json::Value::Object(_)) {
+                            *child = serde_json::Value::Object(serde_json::Map::new());
+                        }
+                        if let Some(response) = child.as_object_mut() {
+                            backfill_response_object(response);
+                        }
+                        backfill_missing_responses_fields(child);
+                    }
+                    _ => backfill_missing_responses_fields(child),
+                }
             }
         }
         serde_json::Value::Array(items) => {
             for child in items {
-                backfill_missing_arguments(child);
+                backfill_missing_responses_fields(child);
             }
         }
         _ => {}
@@ -1470,20 +2010,15 @@ impl SamplingClient {
             });
         }
 
-        let response_obj = serde_json::from_slice::<serde_json::Value>(&bytes)
-            .and_then(|mut value| {
-                truncate_integral_float_epochs(&mut value);
-                serde_json::from_value::<rs::Response>(value)
-            })
-            .map_err(|e| {
-                let raw_body = String::from_utf8_lossy(&bytes);
-                tracing::error!(
-                    error = %e,
-                    raw_body = %raw_body,
-                    "Failed to deserialize rs::Response"
-                );
-                SamplingError::Serialization(e)
-            })?;
+        let response_obj = deserialize_response_object(&bytes).map_err(|e| {
+            let raw_body = String::from_utf8_lossy(&bytes);
+            tracing::error!(
+                error = %e,
+                raw_body = %raw_body,
+                "Failed to deserialize rs::Response"
+            );
+            SamplingError::Serialization(e)
+        })?;
         Ok(response_obj)
     }
 
@@ -3424,6 +3959,152 @@ mod tests {
             request.headers().get(AUTHORIZATION).is_none(),
             "stale default Authorization must not be sent when resolver is empty"
         );
+    }
+
+    /// Real DeepSeek/Vercel stream: `response.completed` repeats `output_text` without `annotations`.
+    /// The terminal event must deserialize with an empty annotation list instead of failing the turn
+    /// with `missing field \`annotations\``.
+    #[test]
+    fn deserialize_response_event_backfills_annotations_on_completed_output() {
+        let sse = r#"{
+            "type": "response.completed",
+            "sequence_number": 10,
+            "response": {
+                "object": "response",
+                "id": "gen_01MAFAZENXMXAYE2PZ3X70WYNN",
+                "created_at": 1797958649,
+                "model": "deepseek/deepseek-v4.1-flash-1214",
+                "output": [
+                    {
+                        "id": "item_0UULMgxygpquUBUa",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [
+                            { "type": "output_text", "text": "1+1等于2。" }
+                        ],
+                        "status": "completed"
+                    }
+                ],
+                "status": "completed",
+                "usage": {
+                    "input_tokens": 23766,
+                    "input_tokens_details": { "cache_write_tokens": 0, "cached_tokens": 23680 },
+                    "output_tokens": 8,
+                    "output_tokens_details": { "reasoning_tokens": 1 },
+                    "total_tokens": 23774
+                }
+            },
+            "output_index": 0
+        }"#;
+        let event = deserialize_response_event(sse).expect("parse");
+        let rs::ResponseStreamEvent::ResponseCompleted(e) = event else {
+            panic!("expected ResponseCompleted");
+        };
+        let rs::OutputItem::Message(message) = &e.response.output[0] else {
+            panic!("expected Message");
+        };
+        let rs::OutputMessageContent::OutputText(text) = &message.content[0] else {
+            panic!("expected OutputText");
+        };
+        assert!(text.annotations.is_empty());
+        assert_eq!(text.text, "1+1等于2。");
+    }
+
+    /// Non-streaming Responses bodies can omit `annotations` in the same places.
+    #[test]
+    fn deserialize_response_object_backfills_annotations() {
+        let body = br#"{
+            "object": "response",
+            "id": "gen_1",
+            "created_at": 1797958649,
+            "model": "deepseek/deepseek-v4.1-flash-1214",
+            "output": [
+                {
+                    "id": "item_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{ "type": "output_text", "text": "hello" }],
+                    "status": "completed"
+                }
+            ],
+            "status": "completed"
+        }"#;
+        let response = deserialize_response_object(body).expect("parse");
+        let rs::OutputItem::Message(message) = &response.output[0] else {
+            panic!("expected Message");
+        };
+        let rs::OutputMessageContent::OutputText(text) = &message.content[0] else {
+            panic!("expected OutputText");
+        };
+        assert!(text.annotations.is_empty());
+        assert_eq!(text.text, "hello");
+    }
+
+    /// A single sanitize pass covers multiple missing fields across the event:
+    /// `annotations` on message text, `arguments` on a function call, `text` on a reasoning
+    /// summary part, and nested usage details.
+    #[test]
+    fn deserialize_response_event_backfills_multiple_missing_fields() {
+        let sse = r#"{
+            "type": "response.completed",
+            "sequence_number": 2,
+            "response": {
+                "object": "response",
+                "id": "resp_1",
+                "created_at": 1797958649,
+                "model": "deepseek/deepseek-v4.1-flash-1214",
+                "status": "completed",
+                "output": [
+                    {
+                        "id": "item_r",
+                        "type": "reasoning",
+                        "summary": [{ "type": "summary_text" }]
+                    },
+                    {
+                        "id": "item_m",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{ "type": "output_text", "text": "hi" }],
+                        "status": "completed"
+                    },
+                    {
+                        "id": "item_f",
+                        "type": "function_call",
+                        "call_id": "call_1",
+                        "name": "grep"
+                    }
+                ],
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 2
+                }
+            },
+            "output_index": 0
+        }"#;
+        let event = deserialize_response_event(sse).expect("parse");
+        let rs::ResponseStreamEvent::ResponseCompleted(e) = event else {
+            panic!("expected ResponseCompleted");
+        };
+        let rs::OutputItem::Reasoning(reasoning) = &e.response.output[0] else {
+            panic!("expected Reasoning");
+        };
+        let rs::SummaryPart::SummaryText(summary) = &reasoning.summary[0];
+        assert!(summary.text.is_empty());
+        let rs::OutputItem::Message(message) = &e.response.output[1] else {
+            panic!("expected Message");
+        };
+        let rs::OutputMessageContent::OutputText(text) = &message.content[0] else {
+            panic!("expected OutputText");
+        };
+        assert!(text.annotations.is_empty());
+        let rs::OutputItem::FunctionCall(call) = &e.response.output[2] else {
+            panic!("expected FunctionCall");
+        };
+        assert!(call.arguments.is_empty());
+        let usage = e.response.usage.expect("usage present");
+        assert_eq!(usage.input_tokens_details.cached_tokens, 0);
+        assert_eq!(usage.output_tokens_details.reasoning_tokens, 0);
+        assert_eq!(usage.total_tokens, 0);
     }
 
     /// `response.completed` carrying `usage.context_details.{input_tokens, output_tokens}` rewrites `usage.total_tokens` in place.
