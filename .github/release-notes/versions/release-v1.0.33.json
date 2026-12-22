@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "tag": "release-v1.0.33",
+  "prerelease": false,
+  "previous_tag": "release-v1.0.32",
+  "community": [
+    {
+      "text": "Responses 兼容性修复：OpenAI 兼容上游省略 `annotations`、`arguments` 等必需字段时，流式与非流式响应均自动回填默认值，不再因缺字段报错中断对话。",
+      "commits": [
+        "57328ee0e6369191e945e3363744b4f4c29e4d25"
+      ]
+    }
+  ],
+  "upstream": []
+}
