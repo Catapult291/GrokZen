@@ -17,8 +17,13 @@
 //! piece (table / list / heading / blockquote / divider / code fence) resets tracking first, and
 //! dividers and code-block content are never judged at all — so structured content that repeats
 //! naturally cannot accumulate a verdict, and a wall of `===` lines reads as a divider rather
-//! than a token flood. Only model-authored message text is ever fed in — reasoning, tool
-//! arguments, tool results, and user text never reach this type.
+//! than a token flood. D2 only counts non-overlapping window occurrences, so a single local run
+//! of symbols cannot self-overlap into `chunk_repeat_threshold` matches.
+//!
+//! Message text and reasoning streams use separate instances (`new` vs `for_reasoning`).
+//! Reasoning skips the text-only 8-token tail check that false-positives on hex dumps and uses
+//! only its configured `max_identical_token_run` cap. Tool arguments, tool results, and user
+//! text never reach this type.
 //!
 //! State is bounded: the D2 history is a `history_limit`-character tail window plus a
 //! chunk-position table; D1 keeps the last token, an in-progress token, and a short tail ring.
@@ -61,6 +66,9 @@ pub struct TextRepetitionGuard {
     /// Total assistant characters ever fed (not truncated with the D2 window); reported on a trip.
     generated_chars: u64,
     tripped: bool,
+    /// Text-only D1 tail check (8 identical tokens past 4,000 chars). Disabled for reasoning,
+    /// where short hex dumps (`00 00 …`) legitimately repeat fewer than 128 tokens.
+    tail_check: bool,
 
     // ── D1 state ───────────────────────────────────────────────────────────
     /// Token that ended the current consecutive run.
@@ -86,10 +94,21 @@ pub struct TextRepetitionGuard {
 
 impl TextRepetitionGuard {
     pub fn new(policy: TextRepetitionGuardPolicy) -> Self {
+        Self::build(policy, true)
+    }
+
+    /// Guard for the reasoning channel: same D1 run cap and non-overlapping D2 periodicity check,
+    /// without the text guard's hardcoded 8-token tail check.
+    pub fn for_reasoning(policy: TextRepetitionGuardPolicy) -> Self {
+        Self::build(policy, false)
+    }
+
+    fn build(policy: TextRepetitionGuardPolicy, tail_check: bool) -> Self {
         Self {
             policy: policy.sanitized(),
             generated_chars: 0,
             tripped: false,
+            tail_check,
             last_token: None,
             token_run: 0,
             pending_token: String::new(),
@@ -111,7 +130,9 @@ impl TextRepetitionGuard {
         if self.tripped || text.is_empty() {
             return None;
         }
-        self.generated_chars = self.generated_chars.saturating_add(text.len() as u64);
+        self.generated_chars = self
+            .generated_chars
+            .saturating_add(text.chars().count() as u64);
 
         // Reference order: element-shape reset first, then fence parity, then skip judging.
         let fence_count = text.matches("```").count();
@@ -201,7 +222,7 @@ impl TextRepetitionGuard {
                     .iter()
                     .all(|t| first.as_ref() == t.as_ref())
             });
-        if self.generated_chars >= TAIL_WINDOW_CHARS && tail_identical {
+        if self.tail_check && self.generated_chars >= TAIL_WINDOW_CHARS && tail_identical {
             return Some(TextRepetitionTrip {
                 trigger: TextRepetitionTrigger::IdenticalRun,
                 generated_chars: self.generated_chars,
@@ -271,6 +292,15 @@ impl TextRepetitionGuard {
                 // Collision: the reference compares actual content and refuses to mix windows.
                 return false;
             }
+            // Count only non-overlapping occurrences. With a 1-char sliding cursor, a single run
+            // of `chunk_size + threshold - 1` identical characters (e.g. 65 `@`s in an ASCII map
+            // or inline code span) otherwise yields 16 windows at stride 1, average distance 1,
+            // and one unique period — a false loop in under 175 characters.
+            if let Some(&last) = positions.last()
+                && position.saturating_sub(last) < chunk_size
+            {
+                return false;
+            }
             positions.push(position);
             if positions.len() < threshold {
                 return false;
@@ -326,11 +356,18 @@ impl TextRepetitionGuard {
         self.history.drain(..cut);
         self.next_index = self.next_index.saturating_sub(cut);
         let history_len = self.history.len();
+        let chunk_size = self.policy.chunk_size as usize;
         self.chunk_positions.retain(|_, positions| {
-            for p in positions.iter_mut() {
-                *p = p.saturating_sub(cut);
-            }
-            positions.retain(|p| *p < history_len);
+            // Like Gemini's `map(index => index - truncationAmount).filter(index => index >= 0)`:
+            // drop indices that fell off the left edge. `saturating_sub` clamped them all to 0,
+            // accumulating duplicate zeros that pinned `positions.first()` at index 0.
+            positions.retain_mut(|p| {
+                if *p < cut {
+                    return false;
+                }
+                *p -= cut;
+                *p + chunk_size <= history_len
+            });
             !positions.is_empty()
         });
     }

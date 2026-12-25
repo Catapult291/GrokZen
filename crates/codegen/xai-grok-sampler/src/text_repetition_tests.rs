@@ -146,8 +146,9 @@ fn legal_markdown_content_never_trips() {
 fn periodic_ascii_loop_trips_chunk_periodicity() {
     let mut guard = TextRepetitionGuard::new(TextRepetitionGuardPolicy::default());
     let mut text = String::new();
+    // 10 字符周期、无空白分隔：D1 的 token 计数不完成（未达 1024 字节强刷），由 D2 单独捕获。
     for _ in 0..400 {
-        text.push_str("abcde\n");
+        text.push_str("abcdefghij");
     }
     let (trip, fed) = feed_chunked(&mut guard, &text).expect("periodic loop must trip");
     assert_eq!(trip.trigger, TextRepetitionTrigger::ChunkPeriodicity);
@@ -323,16 +324,18 @@ fn reasoning_chunk_threshold_is_looser_than_the_text_guard() {
         "正文 guard 第 10 次同块重复即熔断"
     );
 
-    let mut reasoning_guard =
-        TextRepetitionGuard::new(TextRepetitionGuardPolicy::default().reasoning_guard_policy());
+    let mut reasoning_guard = TextRepetitionGuard::for_reasoning(
+        TextRepetitionGuardPolicy::default().reasoning_guard_policy(),
+    );
     assert!(
         feed_chunked(&mut reasoning_guard, &text).is_none(),
         "思考 guard 阈值 16：14 次重复必须放行"
     );
 
     // 补到 18 次重复后思考 guard 也熔断（D2 命中）。
-    let mut reasoning_guard =
-        TextRepetitionGuard::new(TextRepetitionGuardPolicy::default().reasoning_guard_policy());
+    let mut reasoning_guard = TextRepetitionGuard::for_reasoning(
+        TextRepetitionGuardPolicy::default().reasoning_guard_policy(),
+    );
     let (trip, fed) =
         feed_chunked(&mut reasoning_guard, &periodic_lines(18)).expect("18 次同块重复必须熔断");
     assert_eq!(trip.trigger, TextRepetitionTrigger::ChunkPeriodicity);
@@ -341,8 +344,9 @@ fn reasoning_chunk_threshold_is_looser_than_the_text_guard() {
 
 #[test]
 fn reasoning_sentence_loop_trips_chunk_periodicity() {
-    let mut guard =
-        TextRepetitionGuard::new(TextRepetitionGuardPolicy::default().reasoning_guard_policy());
+    let mut guard = TextRepetitionGuard::for_reasoning(
+        TextRepetitionGuardPolicy::default().reasoning_guard_policy(),
+    );
     let (trip, fed) =
         feed_chunked(&mut guard, &reasoning_sentence_loop()).expect("整句无限循环必须熔断");
     assert_eq!(trip.trigger, TextRepetitionTrigger::ChunkPeriodicity);
@@ -351,8 +355,9 @@ fn reasoning_sentence_loop_trips_chunk_periodicity() {
 
 #[test]
 fn reasoning_symbol_flood_trips_early() {
-    let mut guard =
-        TextRepetitionGuard::new(TextRepetitionGuardPolicy::default().reasoning_guard_policy());
+    let mut guard = TextRepetitionGuard::for_reasoning(
+        TextRepetitionGuardPolicy::default().reasoning_guard_policy(),
+    );
     let (trip, fed) =
         feed_chunked(&mut guard, &reasoning_symbol_flood()).expect("符号洪泛必须熔断");
     // 无空白 token 以 1024 字节强制刷出的 D1 需 128 次重复（约 128 KB），
@@ -373,10 +378,104 @@ fn normal_reasoning_with_repetitive_structure_does_not_trip() {
             "   verdict for candidate {i}: keep it for the next pass\n\n"
         ));
     }
-    let mut guard =
-        TextRepetitionGuard::new(TextRepetitionGuardPolicy::default().reasoning_guard_policy());
+    let mut guard = TextRepetitionGuard::for_reasoning(
+        TextRepetitionGuardPolicy::default().reasoning_guard_policy(),
+    );
     assert!(
         feed_chunked(&mut guard, &text).is_none(),
         "结构化重复的正常思考不得触发"
+    );
+}
+
+/// 回归（175 字节误报）：行内代码/ASCII 图中的单字符长串在旧滑动窗口下以步长 1 自相重叠，
+/// 65 个 `@` 即可凑满 16 个“相同 50 字符块”。非重叠计数后这类局部符号串不得触发 D2，
+/// 且 `generated_chars` 按字符数而非 UTF-8 字节数统计。
+#[test]
+fn reasoning_inline_symbol_runs_do_not_self_overlap_into_chunk_trip() {
+    let mut guard = TextRepetitionGuard::for_reasoning(
+        TextRepetitionGuardPolicy::default().reasoning_guard_policy(),
+    );
+    let mut text = String::from("检查工具输出第 80 行的像素分布：` 80|        #+");
+    text.push_str(&"@".repeat(80));
+    text.push_str("#  ##@@@@\n下一行是正常分析文字，继续判断边缘坐标。");
+    assert!(feed_chunked(&mut guard, &text).is_none());
+
+    let mut cjk_guard = TextRepetitionGuard::for_reasoning(
+        TextRepetitionGuardPolicy::default().reasoning_guard_policy(),
+    );
+    let cjk = "正常中文思考。".repeat(40);
+    assert!(cjk_guard.on_text_chunk(&cjk).is_none());
+    assert_eq!(
+        cjk_guard.generated_chars,
+        cjk.chars().count() as u64,
+        "generated_chars 必须按字符计数"
+    );
+}
+
+/// 回归（hex dump 误报，`threshold=8`）：思考策略 D1 上限是 128，但旧的正文尾窗 8-token 检查
+/// 在 4,000 字符后把 8~16 个连续 `00` 字节判成 identical_run。思考 guard 不走该尾窗检查，
+/// 同时真正的 128 次同 token 连续重复仍须由 D1 主计数器熔断。
+#[test]
+fn reasoning_hex_dump_tail_does_not_trip_but_run_cap_holds() {
+    let mut prefix = String::new();
+    for i in 0..700 {
+        prefix.push_str(&format!("hexword{i} "));
+    }
+    let mut text = prefix;
+    text.push_str(&"00 ".repeat(16));
+    let mut guard = TextRepetitionGuard::for_reasoning(
+        TextRepetitionGuardPolicy::default().reasoning_guard_policy(),
+    );
+    assert!(
+        feed_chunked(&mut guard, &text).is_none(),
+        "16 个连续 00 字节属于正常 hex 引用，不得触发思考 D1"
+    );
+
+    let mut fresh_guard = TextRepetitionGuard::for_reasoning(
+        TextRepetitionGuardPolicy::default().reasoning_guard_policy(),
+    );
+    let mut flood = String::new();
+    for _ in 0..200 {
+        flood.push_str("00 ");
+    }
+    let (trip, _) =
+        feed_chunked(&mut fresh_guard, &flood).expect("达到 128 次同 token 上限必须熔断");
+    assert_eq!(trip.trigger, TextRepetitionTrigger::IdenticalRun);
+    assert_eq!(trip.threshold, 128);
+}
+
+/// 回归（截断索引坍塌）：历史超过 `history_limit` 截断时，滑出左界的旧位置必须删除，
+/// 不能像 `saturating_sub(cut)` 那样全部压成位置 0 留在表里——那既残留一串重复位置 0，
+/// 又把 `positions.first()` 钉死在 0，让后续同哈希窗口永远拿位置 0 的无关文本做身份比对。
+#[test]
+fn chunk_positions_truncation_drops_expired_indices() {
+    let mut guard = TextRepetitionGuard::new(TextRepetitionGuardPolicy::default());
+    let block = "Z".repeat(50);
+
+    // 前 200 字符里出现 2 次同一 50 字符块（远低于阈值 10，不会触发熔断）。
+    let head = format!("{block} short gap {block}");
+    assert!(guard.on_text_chunk(&head).is_none());
+    assert!(!guard.chunk_positions.is_empty());
+
+    // 再喂入远超 5,000 字符历史窗、且不含任何重复 50 字符块的唯一序号文本，把头部块完全挤出窗口。
+    let mut tail = String::new();
+    let mut word = 0usize;
+    while tail.len() < 7_000 {
+        tail.push_str(&format!("w{word} "));
+        word += 1;
+    }
+    assert!(feed_chunked(&mut guard, &tail).is_none());
+
+    let block_hash = hash_chars(&block.chars().collect::<Vec<_>>());
+    assert!(
+        !guard.chunk_positions.contains_key(&block_hash),
+        "完全被截断移出窗口的旧块哈希项必须删除，不能残留压成 0 的位置"
+    );
+    assert!(
+        guard
+            .chunk_positions
+            .values()
+            .all(|positions| positions.windows(2).all(|pair| pair[0] < pair[1])),
+        "同一哈希下的记录位置必须严格递增，不允许出现截断坍塌出的重复位置"
     );
 }

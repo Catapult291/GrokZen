@@ -687,7 +687,9 @@ async fn drive_l2(
     let mut reasoning_repetition_guard = text_repetition_guard
         .filter(|policy| policy.reasoning.enforce_on_reasoning)
         .map(|policy| {
-            crate::text_repetition::TextRepetitionGuard::new(policy.reasoning_guard_policy())
+            crate::text_repetition::TextRepetitionGuard::for_reasoning(
+                policy.reasoning_guard_policy(),
+            )
         });
     let mut doom_loop_signals = Vec::new();
     let mut await_first_output_span = Some(tracing::info_span!("sampling.await_first_output"));
@@ -1436,7 +1438,7 @@ mod tests {
             threshold,
         } = error
         {
-            // D2 的 50 字符窗口以步长 8 重复，远早于 D1 的 128 次 run 上限。
+            // D2 对 8 字符周期串的非重叠窗口计数远早于 D1 的 128 次 run 上限命中。
             assert_eq!(
                 trigger,
                 xai_grok_sampling_types::TextRepetitionTrigger::ChunkPeriodicity

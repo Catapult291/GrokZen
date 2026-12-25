@@ -3267,12 +3267,15 @@ impl SessionActor {
                     });
                 }
                 Ok(SamplerTurnOutcome::TurnCancelledByReasoningRepetitionGuard { trip }) => {
-                    // 思考通道护栏触发：已流出的思考前缀留在 UI，但本轮推理已不可信，立即止损。
-                    // 文案与正文变体区分开：明确本轮失败，建议换模型而非重试。
+                    // 思考通道护栏触发：已流出的思考前缀留在 UI，中止本轮采样。
+                    // 文案附阈值与已生成字符数，便于区分真实死循环与误判。
                     let trigger = trip.trigger.as_str();
                     let notice = format!(
-                        "已自动中止本轮：检测到思考（reasoning）流复读循环（触发器 {trigger}）。\
-                         本轮已失败；若反复出现，建议更换模型或新开会话。"
+                        "已自动中止本轮：检测到思考（reasoning）流复读循环（触发器 {trigger}，\
+                         重复阈值 {threshold}，已生成 {generated} 字符）。\
+                         本轮已失败；若反复出现，建议更换模型或新开会话。",
+                        threshold = trip.threshold,
+                        generated = trip.generated_chars,
                     );
                     self.send_hook_annotation_with_kind(
                         crate::extensions::notification::HookAnnotationKind::Note,
@@ -3280,10 +3283,14 @@ impl SessionActor {
                     )
                     .await;
                     self.push_system_reminder(&format!(
-                        "The previous turn was automatically stopped because the model's hidden \
-                         reasoning stream entered a repetition loop (detector: {trigger}). That \
-                         reasoning is untrustworthy; address the user's latest message afresh. If \
-                         this keeps happening, the user should switch models."
+                        "The previous turn was automatically stopped by the reasoning repetition \
+                         guard (detector: {trigger}, threshold: {threshold}, generated_chars: \
+                         {generated}). This client-side heuristic can occasionally false-positive \
+                         on symbol runs or structured text. Address the user's latest request; if \
+                         the user asks about this abort, inspect the local session logs and partial \
+                         reasoning normally.",
+                        threshold = trip.threshold,
+                        generated = trip.generated_chars,
                     ));
                     return Ok(TurnOutcome::Cancelled {
                         category: Some(
