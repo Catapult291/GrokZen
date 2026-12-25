@@ -190,8 +190,9 @@ pub enum SamplingError {
         aborted_at_chunk: Option<u64>,
     },
     /// The client-side text-repetition guard tripped mid-stream: the model's visible text
-    /// degenerated into a repetition loop. Terminal by design — the attempt is aborted and the
-    /// turn is handed back to the user instead of resampled (a resample can repeat the loop).
+    /// degenerated into a repetition loop. The attempt is aborted; the request loop performs at
+    /// most one bounded reminder-only silent resample (never replaying failed output) and returns
+    /// this error terminally if the resample also trips. Never retried by the transport budget.
     /// `generated_chars` / `threshold` are telemetry (characters produced; run length or chunk
     /// repeat count that fired) and never include generation content.
     #[error("output repetition guard tripped ({}) after {generated_chars} characters", trigger.as_str())]
@@ -201,8 +202,9 @@ pub enum SamplingError {
         threshold: u32,
     },
     /// 思考（reasoning）通道的复读护栏触发：模型的思考流退化为重复循环（长上下文洪泛事故
-    /// 见 stage-log §162）。与正文变体同样终结该次采样尝试：不重试、不重采样，已流出的思考
-    /// 前缀留在 UI。`generated_chars` / `threshold` 仅作遥测，不含生成内容。
+    /// 见 stage-log §162）。与正文变体一样先终止该次采样尝试，由请求循环做至多 1 次仅含
+    /// reminder、不回灌失败输出的静默重采样；再次触发则终态返回（不占 transport 重试预算）。
+    /// 已流出的思考前缀留在 UI。`generated_chars` / `threshold` 仅作遥测，不含生成内容。
     #[error(
         "reasoning repetition guard tripped ({}) after {generated_chars} characters",
         trigger.as_str()
@@ -447,7 +449,8 @@ impl SamplingError {
             SamplingError::EmptyResponse { .. } => true,
             SamplingError::MaxTokensTruncation => false,
             SamplingError::DoomLoopDetected { .. } => true,
-            // Terminal by design: the poisoned output must not be retried or resampled.
+            // Never retried by transport/empty budgets: the request loop owns a separate
+            // single reminder-only resample budget and returns this error when it is spent.
             SamplingError::TextRepetitionDetected { .. } => false,
             SamplingError::ReasoningRepetitionDetected { .. } => false,
         }

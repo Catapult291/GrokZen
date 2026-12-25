@@ -55,13 +55,13 @@ pub(crate) enum SamplerFailureRecovery {
         kind: xai_grok_sampler::SamplingErrorKind,
         status_code: Option<u16>,
     },
-    /// The text-repetition guard tripped: end the turn as cancelled under
-    /// `cancellation_category = repetition_guard` (no compaction, no retry, no error banner).
+    /// The text-repetition guard tripped again after the sampler's bounded silent resample:
+    /// end the turn as cancelled under `cancellation_category = repetition_guard` (no compaction, no error banner).
     TurnCancelledByRepetitionGuard {
         trip: xai_grok_sampling_types::TextRepetitionTrip,
     },
-    /// 思考（reasoning）通道的复读护栏触发：与正文变体同走取消终态（该轮推理已不可信），
-    /// 但 UI 文案提示本轮失败、建议换模型，思考前缀留在 UI。
+    /// 思考（reasoning）通道的复读护栏在 sampler 单次静默重采样后仍触发：与正文变体同走取消终态，
+    /// UI 提示自动重试后仍触发并建议换模型或新开会话，模型提醒只挂下一次请求副本、不落盘。
     TurnCancelledByReasoningRepetitionGuard {
         trip: xai_grok_sampling_types::TextRepetitionTrip,
     },

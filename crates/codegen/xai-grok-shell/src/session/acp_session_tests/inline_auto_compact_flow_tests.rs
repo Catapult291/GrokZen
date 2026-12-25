@@ -993,19 +993,20 @@ async fn test_compact_on_error_no_trigger_when_tokens_within_new_window() {
         })
         .await;
 }
-/// If the proxy hasn't been updated yet, model_metadata is None, and the check must be a no-op for backwards compatibility.
+/// 第三方网关不带 `x-grok-context-window`（model_metadata=None）时：溢出类错误用本地配置的
+/// context_window 兜底触发压缩；非溢出错误仍不触发。
 #[tokio::test(flavor = "current_thread")]
-async fn test_compact_on_error_noop_without_model_metadata() {
+async fn test_compact_on_error_third_party_overflow_without_metadata() {
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
             let (gateway_tx, _) = mpsc::unbounded_channel::<xai_acp_lib::AcpClientMessage>();
             let (persistence_tx, _) = mpsc::unbounded_channel::<PersistenceMsg>();
             let actor = create_test_actor(500_000, 200_000, 85, gateway_tx, persistence_tx).await;
-            let err = xai_grok_sampler::SamplingErrorInfo {
+            let mut err = xai_grok_sampler::SamplingErrorInfo {
                 kind: xai_grok_sampler::SamplingErrorKind::Api,
                 status_code: Some(400),
-                message: "prompt is too long".into(),
+                message: "400 context_length_exceeded: prompt is too long".into(),
                 is_retryable: false,
                 retry_after_secs: None,
                 should_retry: None,
@@ -1017,6 +1018,19 @@ async fn test_compact_on_error_noop_without_model_metadata() {
                 text_repetition: None,
                 credential: xai_grok_sampling_types::SentCredential::Unknown,
             };
+            assert!(actor.should_compact_on_error(&err).await);
+
+            // Pure context_length_exceeded slug without structured error_code also matches.
+            err.message = "context_length_exceeded".into();
+            assert!(actor.should_compact_on_error(&err).await);
+
+            err.message = "invalid request parameter".into();
+            assert!(!actor.should_compact_on_error(&err).await);
+
+            // 429 with Retry-After and size wording is a rate-limit signal, not compaction input.
+            err.status_code = Some(429);
+            err.retry_after_secs = Some(30);
+            err.message = "context_length_exceeded: tokens per minute limit".into();
             assert!(!actor.should_compact_on_error(&err).await);
         })
         .await;

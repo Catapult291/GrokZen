@@ -859,9 +859,12 @@ fn test_malformed_tool_arguments_sanitized_in_responses_api() {
     });
 
     let fc_args = fc_args.expect("should find a FunctionCall input item");
+    let value: serde_json::Value =
+        serde_json::from_str(&fc_args).expect("sanitized arguments must be valid JSON");
     assert_eq!(
-        fc_args, "{}",
-        "malformed arguments must be replaced with {{}} in Responses API path"
+        value.get("_unparsed_arguments").and_then(|v| v.as_str()),
+        Some(bad_args),
+        "malformed arguments must retain the original clue in the Responses API path"
     );
 }
 

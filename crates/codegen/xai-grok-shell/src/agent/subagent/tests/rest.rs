@@ -3014,6 +3014,20 @@ mod cancellation_error_message_tests {
         assert_eq!(msg, "Subagent turn was cancelled");
     }
     #[test]
+    fn repetition_guard_includes_reason() {
+        let ctx = CancellationContext {
+            reason: Some("text_repetition:chunk_periodicity".into()),
+            ..Default::default()
+        };
+        let msg = cancellation_error_message(
+            Some(CancellationCategory::RepetitionGuard),
+            Some(&ctx),
+        );
+        assert!(msg.contains("repetition guard"), "got: {msg}");
+        assert!(msg.contains("text_repetition:chunk_periodicity"), "got: {msg}");
+        assert!(!msg.contains("for tool"), "got: {msg}");
+    }
+    #[test]
     fn partial_context_only_tool_name() {
         let ctx = CancellationContext {
             tool_name: Some("search_replace".into()),

@@ -352,7 +352,7 @@ fn test_user_with_multiple_images() {
 }
 
 #[test]
-fn test_malformed_tool_arguments_sanitized_to_empty_object_in_chat_request() {
+fn test_malformed_tool_arguments_sanitized_with_raw_clue_in_chat_request() {
     // Exactly the broken string from the real incident: the missing `"` before `new_string` makes the JSON parse fail at char 80
     let bad_args = r#"{"file_path": "/testbed/cxx_polynomial/include/emsr/remez.h", "old_string": "", new_string": "x"}"#;
     assert!(
@@ -372,13 +372,12 @@ fn test_malformed_tool_arguments_sanitized_to_empty_object_in_chat_request() {
     let Some(sanitized) = chat_msg.tool_calls.first().map(|c| &c.function.arguments) else {
         panic!("expected a tool call: {:?}", chat_msg.tool_calls);
     };
+    let value: serde_json::Value =
+        serde_json::from_str(sanitized).expect("sanitized arguments must be valid JSON");
     assert_eq!(
-        sanitized, "{}",
-        "malformed arguments must be replaced with {{}}"
-    );
-    assert!(
-        serde_json::from_str::<serde_json::Value>(sanitized).is_ok(),
-        "sanitized arguments must be valid JSON"
+        value.get("_unparsed_arguments").and_then(|v| v.as_str()),
+        Some(bad_args),
+        "sanitized arguments must retain the original text instead of an empty object"
     );
 }
 
@@ -522,13 +521,16 @@ fn test_sanitize_non_ascii_args_preview_does_not_panic() {
     // Must not panic.
     let item = ConversationItem::assistant_tool_calls(vec![tool_call]);
     let chat_msg = conversation_item_to_chat_message(item);
+    let sanitized = chat_msg
+        .tool_calls
+        .first()
+        .map(|c| c.function.arguments.as_str())
+        .expect("one tool call");
+    let value: serde_json::Value = serde_json::from_str(sanitized).expect("valid JSON");
     assert_eq!(
-        chat_msg
-            .tool_calls
-            .first()
-            .map(|c| c.function.arguments.as_str()),
-        Some("{}"),
-        "malformed non-ASCII arguments must be sanitized to {{}}"
+        value.get("_unparsed_arguments").and_then(|v| v.as_str()),
+        Some(malformed.as_str()),
+        "malformed non-ASCII arguments must be preserved in valid JSON"
     );
     // Also confirm valid non-ASCII passes through unchanged.
     let tool_call_valid = ToolCall {

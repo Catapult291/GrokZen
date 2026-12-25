@@ -1895,10 +1895,10 @@ mod tests {
         );
     }
 
-    /// Context compaction is manual-only (`/compact`). No settings key may
-    /// reintroduce an automatic threshold or trigger.
+    /// 自动压缩功能本身是开启的（默认阈值 90%），但设置弹窗（settings UI）刻意不暴露
+    /// 自动阈值/触发项（见 `settings_modal/tests.rs`）；此处仅锁定 UI 注册表边界。
     #[test]
-    fn no_automatic_context_compaction_setting_is_registered() {
+    fn auto_compact_threshold_is_not_registered_in_ui_settings() {
         let reg = SettingsRegistry::defaults();
         let leaked: Vec<_> = reg
             .all()
@@ -1908,7 +1908,7 @@ mod tests {
             .collect();
         assert!(
             leaked.is_empty(),
-            "context compaction is manual-only; remove the automatic setting(s): {leaked:?}"
+            "auto_compact threshold must not be registered in the settings UI; found keys: {leaked:?}"
         );
     }
 

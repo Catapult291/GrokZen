@@ -552,6 +552,16 @@ pub(crate) fn append_recovery_context(
         .push(ConversationItem::system_reminder(RECOVERY_REMINDER));
 }
 
+/// Reminder-only guidance for a TextGuard resample: no failed reasoning/text is replayed,
+/// avoiding self-conditioning on the loop prefix that tripped the guard.
+pub(crate) const TEXT_GUARD_RECOVERY_REMINDER: &str = "<system_reminder>The previous attempt was stopped by a repetition guard (which can occasionally false-positive on symbol runs or structured text). Respond to the user's request afresh; avoid repeating the same phrase or pattern, and if you are stuck ask the user for guidance.</system_reminder>";
+
+pub(crate) fn append_text_guard_recovery_context(request: &mut ConversationRequest) {
+    request.items.push(ConversationItem::system_reminder(
+        TEXT_GUARD_RECOVERY_REMINDER,
+    ));
+}
+
 #[cfg(test)]
 #[path = "doom_loop_recovery_tests.rs"]
 mod tests;

@@ -203,3 +203,135 @@ async fn schema_error_on_valid_json_is_not_reported_as_truncation() {
         })
         .await;
 }
+
+async fn actor_with_tool_cfgs(
+    tools: Vec<ToolConfig>,
+) -> (
+    SessionActor,
+    tokio::sync::mpsc::UnboundedReceiver<SessionEvent>,
+) {
+    let (gateway_tx, mut gateway_rx) =
+        tokio::sync::mpsc::unbounded_channel::<xai_acp_lib::AcpClientMessage>();
+    let (persistence_tx, _persistence_rx) =
+        tokio::sync::mpsc::unbounded_channel::<PersistenceMsg>();
+    let (actor, event_rx) = create_test_actor_ex(0, 256_000, 85, gateway_tx, persistence_tx).await;
+    tokio::task::spawn_local(async move {
+        while let Some(msg) = gateway_rx.recv().await {
+            if let xai_acp_lib::AcpClientMessage::SessionNotification(args) = msg {
+                let _ = args.response_tx.send(Ok(()));
+            }
+        }
+    });
+    *actor.agent.borrow_mut() = test_agent_with_tools(tools).await;
+    (actor, event_rx)
+}
+
+/// C01: `{"raw": ...}` fallback on an all-default schema (`get_task_output`) must never run.
+#[tokio::test(flavor = "current_thread")]
+async fn raw_fallback_rejected_on_default_only_task_output() {
+    use xai_grok_tools::implementations::grok_build::kill_task::KillTaskTool;
+    use xai_grok_tools::implementations::grok_build::task::TaskTool;
+    use xai_grok_tools::implementations::grok_build::task_output::TaskOutputTool;
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _rx) = actor_with_tool_cfgs(vec![
+                ToolConfig::for_tool::<TaskOutputTool>(),
+                ToolConfig::for_tool::<TaskTool>(),
+                ToolConfig::for_tool::<KillTaskTool>(),
+            ])
+            .await;
+            let outcome = prepare_outcome(&actor, "get_task_output", "not valid json").await;
+            assert!(
+                matches!(outcome, Err(ToolLoop::ToolParsingError)),
+                "RawFallback must fail parsing instead of running with defaults: {outcome:?}"
+            );
+            let text = tool_result_text(&actor, "call-1").await;
+            assert!(text.contains("The tool was not executed"), "got:\n{text}");
+            assert!(
+                text.contains("not valid json"),
+                "original clue echoed; got:\n{text}"
+            );
+            assert!(
+                text.contains("invalid JSON"),
+                "JSON syntax error included; got:\n{text}"
+            );
+        })
+        .await;
+}
+
+/// C03: side-effecting `search_replace` must not execute arguments repaired from a truncated stream.
+#[tokio::test(flavor = "current_thread")]
+async fn repaired_side_effect_tool_not_executed() {
+    use xai_grok_tools::implementations::grok_build::search_replace::SearchReplaceTool;
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _rx) = actor_with_tool_cfgs(vec![
+                ToolConfig::for_tool::<SearchReplaceTool>(),
+                ToolConfig::for_tool::<ReadFileTool>(),
+            ])
+            .await;
+            let args = r#"{"file_path": "note.txt", "old_string": "a", "new_string": "b", "replace_all": "#;
+            let outcome = prepare_outcome(&actor, "search_replace", args).await;
+            assert!(
+                matches!(outcome, Err(ToolLoop::Continue)),
+                "repaired side-effect call must be rejected without execution: {outcome:?}"
+            );
+            let text = tool_result_text(&actor, "call-1").await;
+            assert!(text.contains("The tool was not executed"), "got:\n{text}");
+            assert!(text.contains("repaired from a truncated stream"), "got:\n{text}");
+            assert!(text.contains("Re-send the complete"), "got:\n{text}");
+        })
+        .await;
+}
+
+/// C03: read-only tools (`read_file`, and `get_task_output` via metadata override) run with a recovery note.
+#[tokio::test(flavor = "current_thread")]
+async fn repaired_read_only_tools_run_with_truncation_note() {
+    use xai_grok_tools::implementations::grok_build::kill_task::KillTaskTool;
+    use xai_grok_tools::implementations::grok_build::task::TaskTool;
+    use xai_grok_tools::implementations::grok_build::task_output::TaskOutputTool;
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _rx) = actor_with_tool_cfgs(vec![
+                ToolConfig::for_tool::<ReadFileTool>(),
+                ToolConfig::for_tool::<TaskOutputTool>(),
+                ToolConfig::for_tool::<TaskTool>(),
+                ToolConfig::for_tool::<KillTaskTool>(),
+            ])
+            .await;
+
+            let read_args = r#"{"target_file": "src/main.rs", "limit": 5"#;
+            let prepared = prepare_outcome(&actor, "read_file", read_args)
+                .await
+                .expect("read-only repaired call prepares");
+            let note = prepared
+                .coercion_note
+                .as_deref()
+                .expect("read-only repaired call carries recovery note");
+            assert!(note.contains("truncated upstream"), "got:\n{note}");
+            assert!(note.contains("recovered by the harness"), "got:\n{note}");
+
+            // `01a12f40` sample: TaskOutputTool overrides is_read_only=true despite ToolKind::BackgroundTaskAction.
+            let task_args = r#"{"task_ids": ["call_dd193397047a47d5991a9cae"], "timeout_ms": "#;
+            let prepared = prepare_outcome(&actor, "get_task_output", task_args)
+                .await
+                .expect("metadata read-only repaired call prepares");
+            assert!(
+                !prepared.is_read_only,
+                "ToolKind-only is_read_only would classify get_task_output as non-read-only"
+            );
+            assert_eq!(
+                prepared
+                    .parsed_args
+                    .get("task_ids")
+                    .and_then(|v| v.get(0))
+                    .and_then(|v| v.as_str()),
+                Some("call_dd193397047a47d5991a9cae"),
+            );
+            assert!(
+                prepared.coercion_note.is_some(),
+                "get_task_output repaired call must carry recovery note"
+            );
+        })
+        .await;
+}

@@ -1757,6 +1757,50 @@ impl SessionActor {
                 return Ok(Err(ToolLoop::ToolParsingError));
             }
         };
+        // Never execute `{"raw": ...}` fallback arguments (default-only schemas would silently run
+        // on defaults), and never run side-effecting tools on arguments recovered from a truncated
+        // string. Read-only tools may run recovered arguments, with a note appended to tool_result.
+        // Uses ToolMetadata::is_read_only (which TaskOutputTool overrides to true) rather than
+        // PreparedToolCall.is_read_only's narrower ToolKind list.
+        let tool_is_metadata_read_only = bridge
+            .toolset()
+            .get_tool_metadata(&call.function.name)
+            .is_some_and(|meta| meta.is_read_only());
+        if args_origin == ArgsOrigin::RawFallback {
+            let err = xai_tool_runtime::ToolError::invalid_arguments(
+                "arguments are not valid JSON and could not be repaired by the harness".to_string(),
+            );
+            self.handle_tool_parse_error(
+                &tool_call_id,
+                &call.id,
+                &call.function.name,
+                err,
+                &call.function.arguments,
+                model_id_str,
+                args_origin,
+                Some(&raw_input),
+            )
+            .await?;
+            return Ok(Err(ToolLoop::ToolParsingError));
+        }
+        let mut recovery_note: Option<String> = None;
+        if matches!(args_origin, ArgsOrigin::Repaired | ArgsOrigin::Salvaged) {
+            if !tool_is_metadata_read_only {
+                let message = format!(
+                    "Arguments for tool `{}` were truncated upstream and recovered by the harness to {raw_input}.\n\n\
+                     The tool was not executed: arguments repaired from a truncated stream are not executed on side-effecting tools. \
+                     Re-send the complete, valid JSON arguments.",
+                    call.function.name
+                );
+                self.handle_tool_not_executed(&call.id, &tool_call_id, message)
+                    .await?;
+                return Ok(Err(ToolLoop::Continue));
+            }
+            recovery_note = Some(format!(
+                "<system-reminder>\nNote: the arguments for this tool call were truncated upstream and recovered by the harness to {raw_input}. \
+                 The result below reflects the recovered arguments; re-issue the call with complete arguments if any parameter is missing.\n</system-reminder>"
+            ));
+        }
         let mut mcp_preparation = mcp_file_input::McpFilePreparation::Ordinary;
         if let ToolInput::UseTool(input) = &tool_input
             && input.source_path().is_some()
@@ -1807,6 +1851,7 @@ impl SessionActor {
                 raw_arguments = rewrite.raw_arguments;
                 raw_input = rewrite.raw_input;
                 concatenated_json_count = 0;
+                recovery_note = None;
                 rewriting_hook = Some(rewrite.hook_name);
             }
         }
@@ -1857,6 +1902,7 @@ impl SessionActor {
                 raw_arguments = rewrite.raw_arguments;
                 raw_input = rewrite.raw_input;
                 concatenated_json_count = 0;
+                recovery_note = None;
                 rewriting_hook = Some(rewrite.hook_name);
                 if !sent_coerced_value {
                     coercion_note = None;
@@ -2312,7 +2358,12 @@ impl SessionActor {
             tool_id,
             tool_version,
             concatenated_json_count,
-            coercion_note,
+            coercion_note: match (coercion_note, recovery_note) {
+                (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            },
             dispatch_target_name,
             is_read_only,
             rewriting_hook,

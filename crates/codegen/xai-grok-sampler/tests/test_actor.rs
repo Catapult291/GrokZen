@@ -1352,6 +1352,143 @@ fn responses_config(base_url: String, doom_loop: Option<DoomLoopRecoveryPolicy>)
     cfg
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn text_guard_trip_resamples_once_with_reminder_only_and_recovers() {
+    let counter = Arc::new(AtomicU32::new(0));
+    let counter_handler = Arc::clone(&counter);
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let bodies_handler = Arc::clone(&bodies);
+    let flood = "ab12cd34ef".repeat(80); // period 10 divides 50-char window; trips D2 well inside 800 chars
+    let flood_handler = flood.clone();
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: String| {
+            let counter = Arc::clone(&counter_handler);
+            let bodies = Arc::clone(&bodies_handler);
+            let flood = flood_handler.clone();
+            async move {
+                bodies
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&body).unwrap());
+                let attempt = counter.fetch_add(1, Ordering::SeqCst);
+                let events = if attempt == 0 {
+                    sse::responses_api_script_chunks(&[flood], "test-model")
+                } else {
+                    sse::responses_api_script_chunks(&["clean answer"], "test-model")
+                };
+                let events = sse_events_to_axum(events);
+                Sse::new(stream::iter(
+                    events.into_iter().map(Ok::<_, std::convert::Infallible>),
+                ))
+            }
+        }),
+    );
+    let server = MockServer::spawn(app).await;
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let mut config = responses_config(server.base_url(), None);
+    config.text_repetition_guard =
+        Some(xai_grok_sampling_types::TextRepetitionGuardPolicy::default());
+    config.max_retries = Some(0);
+    let handle = SamplerActor::spawn(config, RetryPolicy::default(), event_tx);
+
+    let collected = handle
+        .submit_and_collect_with_metadata(RequestId::from("req-guard-resample"), user_request("hi"))
+        .await;
+    server.shutdown();
+
+    let (response, metrics) = collected.result.expect("clean resample succeeds");
+    assert_eq!(response.assistant_text(), "clean answer");
+    assert_eq!(metrics.attempts, 2);
+    assert_eq!(
+        counter.load(Ordering::SeqCst),
+        2,
+        "exactly one silent resample"
+    );
+
+    let events = drain_until_terminal(&mut event_rx, Duration::from_secs(1)).await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SamplingEvent::Retrying {
+            kind: SamplingErrorKind::TextRepetitionDetected,
+            attempt: 1,
+            max_retries: 1,
+            ..
+        }
+    )));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, SamplingEvent::Completed { .. }))
+    );
+
+    let bodies = bodies.lock().unwrap();
+    let orig_input = bodies[0]["input"].as_array().unwrap();
+    let retry_input = bodies[1]["input"].as_array().unwrap();
+    assert_eq!(
+        retry_input.len(),
+        orig_input.len() + 1,
+        "retry appends only the reminder item, no failed assistant/reasoning replay"
+    );
+    let retry_str = bodies[1]["input"].to_string();
+    assert!(
+        !retry_str.contains("ab12cd34ab12"),
+        "failed flood must not be replayed"
+    );
+    assert!(
+        retry_str.contains("repetition guard"),
+        "reminder guidance present"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn text_guard_trip_after_budget_fails_terminally() {
+    let counter = Arc::new(AtomicU32::new(0));
+    let counter_handler = Arc::clone(&counter);
+    let flood = "ab12cd34ef".repeat(80);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |_body: String| {
+            let counter = Arc::clone(&counter_handler);
+            let flood = flood.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let events = sse::responses_api_script_chunks(&[flood], "test-model");
+                let events = sse_events_to_axum(events);
+                Sse::new(stream::iter(
+                    events.into_iter().map(Ok::<_, std::convert::Infallible>),
+                ))
+            }
+        }),
+    );
+    let server = MockServer::spawn(app).await;
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let mut config = responses_config(server.base_url(), None);
+    config.text_repetition_guard =
+        Some(xai_grok_sampling_types::TextRepetitionGuardPolicy::default());
+    config.max_retries = Some(2);
+    let handle = SamplerActor::spawn(config, RetryPolicy::default(), event_tx);
+
+    let collected = handle
+        .submit_and_collect_with_metadata(RequestId::from("req-guard-exhaust"), user_request("hi"))
+        .await;
+    server.shutdown();
+
+    let err = collected.result.expect_err("second guard trip must fail");
+    assert!(
+        matches!(
+            err,
+            xai_grok_sampling_types::SamplingError::TextRepetitionDetected { .. }
+        ),
+        "expected TextRepetitionDetected, got {err:?}"
+    );
+    assert_eq!(
+        counter.load(Ordering::SeqCst),
+        2,
+        "one initial attempt + one resample only (no transport retry storm)"
+    );
+}
+
 /// Server-reported doom-loop triggers flow through the actor rung onto the completed response, without retries.
 /// The trigger is non-confident (`@response` channel), so the recovery, which resamples only confident signals, leaves it alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

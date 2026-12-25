@@ -688,19 +688,20 @@ pub(crate) fn stream_responses_tracked<'a>(
                 None
             };
 
-        // NOTE: tool calls win even over an Incomplete status, the opposite precedence from the Messages backend
-        // On the Messages backend Length wins, so the `LengthPolicy` gate can refuse a possibly argument-truncated trailing call
-        // The difference is deliberate; don't "fix" it here
+        // Length cuts keep `Length` even with tool calls (matching Messages), so `LengthPolicy`
+        // and the shell `LengthSalvageStreak` gate incomplete arguments and length-cut tool loops.
+        // Non-Length Incomplete outcomes (e.g. content_filter) and Completed tool turns still report ToolCalls.
         let (stop_reason, raw_stop_reason) = if has_tool_calls {
-            if matches!(incomplete_classification, Some((StopReason::Length, _))) {
-                tracing::warn!(
-                    request_id = %request_id,
-                    "tool calls mask a length-truncated response; arguments may be truncated"
-                );
+            match incomplete_classification {
+                Some((StopReason::Length, raw)) => {
+                    tracing::warn!(
+                        request_id = %request_id,
+                        "length-truncated response carries tool calls; arguments may be truncated"
+                    );
+                    (Some(StopReason::Length), raw.map(|r| r.wire_str()))
+                }
+                _ => (Some(StopReason::ToolCalls), None),
             }
-            // Keep the pair coherent: a tool-bearing turn reports ToolCalls with no raw length reason (the warn above is the truncation signal)
-            // That preserves the headless output's `tool_use`
-            (Some(StopReason::ToolCalls), None)
         } else {
             match status {
                 Status::Completed => (Some(StopReason::Stop), None),
@@ -1038,11 +1039,10 @@ mod tests {
         }
     }
 
-    /// Pins the precedence where tool calls beat an Incomplete status.
-    /// A truncated response that still carries a function call reports ToolCalls, not Length.
-    /// The pair stays coherent: no raw length reason rides along, so the headless output keeps reporting `tool_use` for tool-bearing turns.
+    /// Length cuts win over tool calls so `LengthPolicy` can reject truncated arguments.
+    /// The raw length reason is preserved in the Messages vocabulary (`max_tokens`).
     #[tokio::test]
-    async fn incomplete_with_tool_calls_maps_to_tool_calls() {
+    async fn length_incomplete_with_tool_calls_keeps_length() {
         let mut response = build_response(rs_types::Status::Incomplete);
         response.incomplete_details = Some(rs_types::IncompleteDetails {
             reason: "max_output_tokens".into(),
@@ -1072,8 +1072,8 @@ mod tests {
         .await;
         match events.last().unwrap() {
             SamplingEvent::Completed { response, .. } => {
-                assert_eq!(response.stop_reason, Some(StopReason::ToolCalls));
-                assert_eq!(response.raw_stop_reason, None);
+                assert_eq!(response.stop_reason, Some(StopReason::Length));
+                assert_eq!(response.raw_stop_reason.as_deref(), Some("max_tokens"));
             }
             other => panic!("expected Completed, got {other:?}"),
         }

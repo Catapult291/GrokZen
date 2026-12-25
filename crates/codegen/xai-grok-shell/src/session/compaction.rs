@@ -32,6 +32,8 @@ use xai_chat_state::compaction_utils::{
 use xai_grok_sampling_types::{ApiBackend, ConversationItem};
 /// Prefix on the early-guard failure payloads below; the user-facing normalizer strips it (the renderer prepends its own headline).
 const COMPACTION_FAILED_GUARD_PREFIX: &str = "Compaction failed: ";
+/// Per-turn upper bound on compact-and-resubmit resubmissions triggered by sampling errors.
+pub(crate) const MAX_COMPACT_ON_ERROR_RESUBMITS: u32 = 2;
 /// Human-readable "next fire" for a scheduled loop in the compaction reminder.
 fn format_loop_next_fire(
     next: chrono::DateTime<chrono::Utc>,
@@ -2114,8 +2116,12 @@ impl SessionActor {
             None
         }
     }
-    /// Returns true if the error response indicates tokens exceed the model's context window.
-    /// Inspects only the model-metadata portion of the [`SamplingErrorInfo`] (the `context_window` field) against the tracked token estimate.
+    /// Returns true if the error response indicates a context-window overflow that compaction can address.
+    /// Two signals qualify:
+    /// 1. `x-grok-context-window` metadata present: tracked token estimate exceeds the reported window.
+    /// 2. No usable `x-grok-context-window` metadata (common on third-party gateways such as Mistral/AxonHub):
+    ///    structured size-overflow code or shared overflow text classifier matches, and local sampling config exists
+    ///    (its `context_window` supplies the compaction bookkeeping window; the turn loop bounds resubmits).
     /// Called from `handle_sampling_failure` with the `SamplingErrorInfo` the sampler hands back.
     pub(crate) async fn should_compact_on_error(
         &self,
@@ -2124,7 +2130,25 @@ impl SessionActor {
         if self.compaction.is_suppressed() {
             return false;
         }
-        self.estimate_exceeds_error_context_window(err).await
+        let has_reported_window = err
+            .model_metadata
+            .as_ref()
+            .and_then(|m| m.context_window)
+            .is_some_and(|cw| cw > 0);
+        if has_reported_window {
+            return self.estimate_exceeds_error_context_window(err).await;
+        }
+        // Mirror SamplingError::is_context_length_error: a 429 with Retry-After and no
+        // structured size code is a capacity/rate-limit signal and must back off, not compact.
+        let size_coded = err
+            .error_code
+            .as_ref()
+            .is_some_and(xai_grok_sampling_types::ApiErrorCode::is_size_overflow);
+        if err.status_code == Some(429) && err.retry_after_secs.is_some() && !size_coded {
+            return false;
+        }
+        let is_size_overflow = size_coded || is_context_length_error(&err.message);
+        is_size_overflow && self.chat_state_handle.get_sampling_config().await.is_some()
     }
     /// The request's token estimate exceeds the failed response's reported context window.
     /// This probable-overflow signal is shared by compact-and-resubmit and the mid-salvage truncated-complete arm.

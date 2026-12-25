@@ -13,12 +13,13 @@
 //!   `threshold / 2` distinct periods between occurrences (which lets long shared-prefix lists
 //!   through).
 //!
-//! False-positive guards follow the reference's `checkContentLoop`: any markdown shape in a fed
-//! piece (table / list / heading / blockquote / divider / code fence) resets tracking first, and
-//! dividers and code-block content are never judged at all — so structured content that repeats
-//! naturally cannot accumulate a verdict, and a wall of `===` lines reads as a divider rather
-//! than a token flood. D2 only counts non-overlapping window occurrences, so a single local run
-//! of symbols cannot self-overlap into `chunk_repeat_threshold` matches.
+//! False-positive guards follow the reference's `checkContentLoop`: any markdown shape at a real
+//! line start in a fed piece (table / list / heading / blockquote / divider / code fence) resets
+//! tracking first, and dividers and code-block content are never judged at all — so structured
+//! content that repeats naturally cannot accumulate a verdict, and a wall of `===` lines reads as
+//! a divider rather than a token flood. D2 only counts non-overlapping window occurrences and
+//! skips single-character windows, so a single local run of symbols cannot self-overlap into
+//! `chunk_repeat_threshold` matches.
 //!
 //! Message text and reasoning streams use separate instances (`new` vs `for_reasoning`).
 //! Reasoning skips the text-only 8-token tail check that false-positives on hex dumps and uses
@@ -43,6 +44,9 @@ const TAIL_WINDOW_CHARS: u64 = 4_000;
 const TAIL_IDENTICAL_TOKENS: usize = 8;
 /// Force-flush bound for one whitespace-free token, so an unbroken symbol stream stays bounded.
 const MAX_TOKEN_BYTES: usize = 1024;
+/// Minimum non-whitespace characters for a piece to count as a markdown divider (`---`, `===`),
+/// matching CommonMark's thematic-break floor and keeping lone `*` or `=` tokens out of the guard.
+const MIN_DIVIDER_CHARS: usize = 3;
 
 /// FNV-1a 64 over chunk chars; identity is re-verified against the history on lookup, so a
 /// collision can only cost a dropped sample, never a false positive.
@@ -90,6 +94,9 @@ pub struct TextRepetitionGuard {
     next_index: usize,
     /// Fence parity: content is not judged while inside a ``` code block.
     in_code_block: bool,
+    /// Whether the next character starts a new line (true at stream start and after `\n`).
+    /// Survives `reset_tracking` so shape guards only trust real line starts, not chunk starts.
+    at_line_start: bool,
 }
 
 impl TextRepetitionGuard {
@@ -117,6 +124,7 @@ impl TextRepetitionGuard {
             chunk_positions: HashMap::new(),
             next_index: 0,
             in_code_block: false,
+            at_line_start: true,
         }
     }
 
@@ -134,14 +142,18 @@ impl TextRepetitionGuard {
             .generated_chars
             .saturating_add(text.chars().count() as u64);
 
+        let starts_at_line_start = self.at_line_start;
+        self.at_line_start = text.chars().next_back().is_some_and(|ch| ch == '\n');
+
         // Reference order: element-shape reset first, then fence parity, then skip judging.
         let fence_count = text.matches("```").count();
+        let is_divider = divider_like(text);
         let shape_reset = fence_count > 0
-            || table_like(text)
-            || list_like(text)
-            || heading_like(text)
-            || blockquote_like(text)
-            || divider_like(text);
+            || table_like(text, starts_at_line_start)
+            || list_like(text, starts_at_line_start)
+            || heading_like(text, starts_at_line_start)
+            || blockquote_like(text, starts_at_line_start)
+            || is_divider;
         if shape_reset {
             self.reset_tracking();
         }
@@ -149,7 +161,7 @@ impl TextRepetitionGuard {
         if fence_count % 2 == 1 {
             self.in_code_block = !self.in_code_block;
         }
-        if was_in_code_block || self.in_code_block || fence_count > 0 || divider_like(text) {
+        if was_in_code_block || self.in_code_block || fence_count > 0 || is_divider {
             // Code blocks and dividers are legal to repeat; neither detector sees them.
             // A piece that itself contains a fence marker is skipped too: a whole block arriving
             // in one delta must not be judged between its fences (parity alone would miss it).
@@ -271,12 +283,14 @@ impl TextRepetitionGuard {
         let threshold = self.policy.chunk_repeat_threshold as usize;
         let position = self.next_index;
 
-        // An all-whitespace window is never recorded: a wall of blank lines renders as nothing,
-        // and without this a run of ~60+ blanks would read as one window repeating at stride 1.
+        // A single-character window (blank space, box fill, or a long hex/symbol run) is one
+        // continuous run rather than a multi-character pattern loop, so D2 never records it.
+        // Whitespace pieces never reach D2 anyway; unbroken non-whitespace floods of 65 KB+ are
+        // still bounded and caught by D1's 1,024-byte force-flush run counter.
         if self
             .history
             .get(position..position + chunk_size)
-            .is_some_and(|window| window.iter().all(|ch| ch.is_whitespace()))
+            .is_some_and(|window| window.iter().all(|ch| *ch == window[0]))
         {
             return false;
         }
@@ -387,8 +401,20 @@ impl TextRepetitionGuard {
 
 // ── Markdown-shape guards (ported from Gemini's `checkContentLoop` regexes) ──────────────────
 
-fn table_like(text: &str) -> bool {
-    text.lines().any(|line| {
+/// Run `predicate` over lines that sit at a real line start: line 0 only when the delta itself
+/// begins right after a `\n` (or at stream start), and every later line after its `\n`.
+fn any_line_at_line_start(
+    text: &str,
+    at_line_start: bool,
+    predicate: impl Fn(&str) -> bool,
+) -> bool {
+    text.lines()
+        .enumerate()
+        .any(|(index, line)| (index > 0 || at_line_start) && predicate(line))
+}
+
+fn table_like(text: &str, at_line_start: bool) -> bool {
+    any_line_at_line_start(text, at_line_start, |line| {
         let trimmed = line.trim_start();
         if trimmed.starts_with('|') {
             return true;
@@ -401,8 +427,8 @@ fn table_like(text: &str) -> bool {
     })
 }
 
-fn list_like(text: &str) -> bool {
-    text.lines().any(|line| {
+fn list_like(text: &str, at_line_start: bool) -> bool {
+    any_line_at_line_start(text, at_line_start, |line| {
         let trimmed = line.trim_start();
         let mut chars = trimmed.chars();
         match chars.next() {
@@ -421,8 +447,8 @@ fn list_like(text: &str) -> bool {
     })
 }
 
-fn heading_like(text: &str) -> bool {
-    text.lines().any(|line| {
+fn heading_like(text: &str, at_line_start: bool) -> bool {
+    any_line_at_line_start(text, at_line_start, |line| {
         let trimmed = line.trim_start();
         let hashes = trimmed.chars().take_while(|c| *c == '#').count();
         hashes > 0
@@ -433,29 +459,29 @@ fn heading_like(text: &str) -> bool {
     })
 }
 
-fn blockquote_like(text: &str) -> bool {
-    text.lines().any(|line| {
+fn blockquote_like(text: &str, at_line_start: bool) -> bool {
+    any_line_at_line_start(text, at_line_start, |line| {
         let trimmed = line.trim_start();
         trimmed.starts_with('>') && trimmed.chars().nth(1).is_some_and(|c| c.is_whitespace())
     })
 }
 
-/// Text that is nothing but divider characters and whitespace (`===`, `---`, `***`, box drawing…).
-/// Whitespace is allowed inside so a multi-line wall of dividers still classifies as a divider
-/// rather than accumulating as periodic text.
+/// Text that is nothing but divider characters and whitespace (`===`, `---`, `***`, box drawing…)
+/// with at least `MIN_DIVIDER_CHARS` non-whitespace characters. Whitespace is allowed inside so a
+/// multi-line wall of dividers still classifies as a divider rather than accumulating as periodic
+/// text; the full Unicode box-drawing block (`U+2500..=U+257F`) covers rounded/heavy/double borders.
 fn divider_like(text: &str) -> bool {
-    let mut saw_divider_char = false;
+    let mut count = 0usize;
     for ch in text.chars() {
         if ch.is_whitespace() {
             continue;
         }
-        if "+-_=*\u{2500}\u{2501}\u{2502}\u{2503}\u{250c}\u{2510}\u{2514}\u{2518}".contains(ch) {
-            saw_divider_char = true;
-            continue;
+        if !matches!(ch, '+' | '-' | '_' | '=' | '*') && !('\u{2500}'..='\u{257F}').contains(&ch) {
+            return false;
         }
-        return false;
+        count += 1;
     }
-    saw_divider_char
+    count >= MIN_DIVIDER_CHARS
 }
 
 #[cfg(test)]

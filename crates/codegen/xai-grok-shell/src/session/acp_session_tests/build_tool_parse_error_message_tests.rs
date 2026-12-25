@@ -182,6 +182,29 @@ fn test_parsed_arguments_do_not_claim_truncation() {
     assert!(msg.contains("invalid type: map, expected usize"));
 }
 
+#[test]
+fn test_raw_fallback_arguments_report_unrepaired_and_echo_original() {
+    let raw = "not valid json at all";
+    let err = xai_tool_runtime::ToolError::invalid_arguments(
+        "arguments are not valid JSON and could not be repaired by the harness".to_string(),
+    );
+    let msg = build_tool_parse_error_message(
+        "get_task_output",
+        &err,
+        raw,
+        ArgsOrigin::RawFallback,
+        Some(&serde_json::json!({ "raw": raw })),
+    );
+    assert!(msg.contains("The tool was not executed"), "got:\n{msg}");
+    assert!(msg.contains("could not be repaired"), "got:\n{msg}");
+    assert!(msg.contains(raw), "got:\n{msg}");
+    assert!(msg.contains("invalid JSON"), "got:\n{msg}");
+    assert!(
+        !msg.contains("repaired them to"),
+        "must not claim a successful repair: {msg}"
+    );
+}
+
 /// build_tool_parse_error_message must not panic when raw_arguments contains non-ASCII characters and the byte limit falls mid-char.
 #[test]
 fn test_non_ascii_arguments_truncated_safely() {

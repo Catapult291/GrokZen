@@ -1877,6 +1877,14 @@ fn cancellation_error_message(
         (Some(CancellationCategory::MidTurnAbort), _) => {
             "Subagent turn was cancelled: aborted mid-turn".to_string()
         }
+        (Some(CancellationCategory::RepetitionGuard), _) => {
+            match context.and_then(|ctx| ctx.reason.as_deref()) {
+                Some(reason) => {
+                    format!("Subagent turn was cancelled: repetition guard tripped ({reason})")
+                }
+                None => "Subagent turn was cancelled: repetition guard tripped".to_string(),
+            }
+        }
         _ => "Subagent turn was cancelled".to_string(),
     }
 }

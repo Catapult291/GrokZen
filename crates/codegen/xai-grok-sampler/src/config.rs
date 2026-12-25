@@ -120,7 +120,7 @@ pub struct SamplerConfig {
     pub doom_loop_recovery: Option<DoomLoopRecoveryPolicy>,
 
     /// Client-side text-repetition guard policy for message-channel text; `None` disables it.
-    /// Trips abort the attempt (never resample): poisoned output must not be replayed.
+    /// A trip resamples once with a reminder only (never replaying failed output); a second trip fails.
     #[serde(default)]
     pub text_repetition_guard: Option<xai_grok_sampling_types::TextRepetitionGuardPolicy>,
 

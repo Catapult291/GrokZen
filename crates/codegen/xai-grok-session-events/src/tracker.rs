@@ -33,6 +33,8 @@ pub struct EventTracker {
     /// model it was interrupted: no dangling tool call gets repaired and no permission tool result is written. The next real
     /// user prompt consumes it and frames that query with the interrupt envelope.
     pending_interrupt_reminder: Cell<bool>,
+    /// One-shot reminder injected into the next outgoing sampler request only (never persisted).
+    pending_guard_recovery_reminder: RefCell<Option<String>>,
 }
 
 impl std::fmt::Debug for EventTracker {
@@ -52,6 +54,10 @@ impl std::fmt::Debug for EventTracker {
                 "pending_interrupt_reminder",
                 &self.pending_interrupt_reminder.get(),
             )
+            .field(
+                "pending_guard_recovery_reminder",
+                &*self.pending_guard_recovery_reminder.borrow(),
+            )
             .finish()
     }
 }
@@ -66,6 +72,7 @@ impl EventTracker {
             prior_interrupt_category: Cell::new(None),
             prior_redirect_kind: Cell::new(None),
             pending_interrupt_reminder: Cell::new(false),
+            pending_guard_recovery_reminder: RefCell::new(None),
         }
     }
 
@@ -174,6 +181,16 @@ impl EventTracker {
     /// Take (and clear) the pending interrupt-envelope flag.
     pub fn take_pending_interrupt_reminder(&self) -> bool {
         self.pending_interrupt_reminder.replace(false)
+    }
+
+    /// Queue a reminder for the next outgoing request copy only; overwrites any prior one.
+    pub fn set_pending_guard_recovery_reminder(&self, reminder: String) {
+        *self.pending_guard_recovery_reminder.borrow_mut() = Some(reminder);
+    }
+
+    /// Take (and clear) the queued request-only reminder.
+    pub fn take_pending_guard_recovery_reminder(&self) -> Option<String> {
+        self.pending_guard_recovery_reminder.borrow_mut().take()
     }
 
     /// Emits `PhaseChanged(PermissionPrompt)` and then `PermissionRequested`.

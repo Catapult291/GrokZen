@@ -571,6 +571,11 @@ impl SessionActor {
         self.chat_state_handle
             .push_user_message(wrap_in_reminder_tag(content, tag));
     }
+    /// Queue a reminder for the next outgoing request copy only, never persisted to `chat_history`.
+    pub(super) fn queue_next_request_reminder(&self, content: &str) {
+        self.events
+            .set_pending_guard_recovery_reminder(reminder_text(content, "system-reminder"));
+    }
     /// Mark completion IDs as reported in the shared `ReportedTaskCompletions` state.
     /// The per-tool-call `TaskCompletionReminder` then won't (re-)surface them.
     /// Used to dedupe completions the model actually saw (notification-drain / started auto-wake prompts).

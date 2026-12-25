@@ -24,7 +24,9 @@ use crate::actor::request_metadata::{
 };
 use crate::client::{ApiBackend, SamplingClient};
 use crate::config::{RetryPolicy, SamplerConfig};
-use crate::doom_loop_recovery::{FailedResponseCapture, append_recovery_context};
+use crate::doom_loop_recovery::{
+    FailedResponseCapture, append_recovery_context, append_text_guard_recovery_context,
+};
 use crate::events::{SamplingErrorInfo, SamplingErrorKind, SamplingEvent, StripReason};
 use crate::handle::CollectedSamplingResult;
 use crate::metrics::InferenceLatencyStats;
@@ -39,6 +41,9 @@ use crate::types::RequestId;
 /// Matches the shell's session-level default of 5 minutes.
 /// That is long enough for cold-start reasoning and short enough to detect dead streams before the user gives up.
 const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 300;
+
+/// Bounded silent resamples on a TextGuard trip before falling back to turn cancellation.
+const TEXT_GUARD_MAX_RESAMPLES: u32 = 1;
 
 /// Public result returned by `SamplerHandle::submit_and_collect`.
 pub type CompletionResult = Result<(ConversationResponse, InferenceLatencyStats), SamplingError>;
@@ -125,12 +130,13 @@ pub(crate) async fn run_request_task(
     let doom_policy = config.doom_loop_recovery;
     let doom_max_retries = doom_policy.map_or(0, |p| p.max_retries);
     let mut doom_retry_count: u32 = 0;
+    let mut guard_retry_count: u32 = 0;
     let output_observed = Arc::new(AtomicBool::new(false));
 
     loop {
         sampling_span.record(
             "total_attempts",
-            (retry_count + doom_retry_count + 1) as i64,
+            (retry_count + doom_retry_count + guard_retry_count + 1) as i64,
         );
         if cancel_token.is_cancelled() {
             handle_cancellation(&event_tx, &request_id, &mut completion);
@@ -171,7 +177,7 @@ pub(crate) async fn run_request_task(
                         .iter()
                         .map(|signal| signal.raw.clone()),
                 );
-                metrics.attempts = retry_count + doom_retry_count + 1;
+                metrics.attempts = retry_count + doom_retry_count + guard_retry_count + 1;
                 if let Some(policy) = doom_policy {
                     let confident = policy.confident_triggers(&response.doom_loop_signals);
                     if !confident.is_empty() {
@@ -250,13 +256,46 @@ pub(crate) async fn run_request_task(
                 recovery_items,
             } => {
                 completion.merge_doom_loop_signals(doom_loop_signals);
-                // A text-repetition trip is terminal for the request: the streamed output is
-                // poisoned, so there is nothing to resample and no transport retry to consult.
-                // The shell maps the kind onto a repetition-guard turn cancellation.
-                // 思考通道变体同样终态：该轮推理已不可信，只止损不重采样。
+                // TextGuard 改良路线 B：默认 1 次有界静默重采样，不回灌失败思考/正文原文，
+                // 只在 sampler 私有 request.items 追加一次性恢复 reminder（不写 chat_history）。
+                // 预算耗尽（或调用方禁止撤回已输出内容）再退回 shell 的护栏取消分支。
                 if let SamplingError::TextRepetitionDetected { .. }
                 | SamplingError::ReasoningRepetitionDetected { .. } = &error
                 {
+                    let output_locked = retry_policy.retry_only_before_output
+                        && output_observed.load(Ordering::Relaxed);
+                    if guard_retry_count < TEXT_GUARD_MAX_RESAMPLES && !output_locked {
+                        guard_retry_count += 1;
+                        append_text_guard_recovery_context(&mut request);
+                        tracing::warn!(
+                            target: crate::sampling_log::TARGET,
+                            reason = %error,
+                            attempt = guard_retry_count,
+                            max_retries = TEXT_GUARD_MAX_RESAMPLES,
+                            outcome = "resampled_reminder_only",
+                            "text-guard recovery: resampling with reminder only (no failed output replay)"
+                        );
+                        emit_retrying(
+                            &event_tx,
+                            &request_id,
+                            guard_retry_count,
+                            TEXT_GUARD_MAX_RESAMPLES,
+                            &error,
+                        );
+                        let backoff = retry_mod::doom_loop_backoff(guard_retry_count);
+                        if sleep_or_cancel(
+                            backoff,
+                            &cancel_token,
+                            guard_retry_count,
+                            &sampling_span,
+                        )
+                        .await
+                        {
+                            continue;
+                        }
+                        handle_cancellation(&event_tx, &request_id, &mut completion);
+                        return request_id;
+                    }
                     let terminal_event_queued = emit_failed(&event_tx, &request_id, &error);
                     send_completion(
                         &mut completion,

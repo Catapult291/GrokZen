@@ -3536,10 +3536,10 @@ mod tests {
         assert!(client.default_headers.contains_key(USER_AGENT));
     }
 
-    // Automatic compaction is gone: the per-model `compaction_at_tokens` value stays parsed for
-    // compatibility, but no request may carry `x-compaction-at`.
+    // Sampler 不根据 `compaction_at_tokens` 字段自行合成 `x-compaction-at` 头；
+    // 调用方（shell `reconstruct_full_config`）可通过 `extra_headers` 显式携带。
     #[test]
-    fn compaction_at_tokens_never_emits_the_auto_compaction_header() {
+    fn compaction_at_tokens_field_alone_does_not_synthesize_header() {
         use xai_grok_sampling_types::{CompactionAtTokens, CompactionsRemaining};
         let cfg = SamplerConfig {
             compaction_at_tokens: Some(CompactionAtTokens::Fixed(100_000)),
@@ -3555,7 +3555,7 @@ mod tests {
         );
         assert!(
             req.headers().get("x-compaction-at").is_none(),
-            "a request must never advertise an automatic compaction point"
+            "sampler must not derive x-compaction-at from compaction_at_tokens alone"
         );
     }
 

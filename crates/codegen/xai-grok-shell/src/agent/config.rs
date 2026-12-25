@@ -1380,6 +1380,14 @@ fn parse_auth_providers(
     }
     (providers, warnings)
 }
+/// Official xAI hosts (`x.ai` and its subdomains such as `api.x.ai`); rejects lookalikes like `api.x.ai.evil.com`.
+fn is_official_xai_base_url(base_url: &str) -> bool {
+    url::Url::parse(base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host == "x.ai" || host.ends_with(".x.ai"))
+}
+
 impl Config {
     /// Reject invalid glob patterns in the model-filter lists at config load, so a typo fails loudly instead of silently changing availability.
     pub(crate) fn validate_model_filters(&self) -> Result<(), String> {
@@ -2024,22 +2032,27 @@ impl Config {
     }
     /// Server-side doom-loop check policy. It covers the `x-grok-doom-loop-check` header, trigger parsing, and confident-signal resampling, all applied by the sampler.
     /// Merged PER-FIELD across the `[doom_loop_recovery]` TOML table and the remote settings `doom_loop_recovery` object. A partial remote object only overrides the fields it sets.
-    /// Gate precedence: env `GROK_DOOM_LOOP_RECOVERY` > TOML `enabled` > remote `enabled` > default ON. Each layer's `false` is an independent kill switch, and `None` IS the off state, so disabled has exactly one spelling. Tunables have no env layer (TOML > remote > default) and are clamped to their documented ranges.
+    /// Gate precedence: env `GROK_DOOM_LOOP_RECOVERY` > TOML `enabled` > remote `enabled` > default ON (official xAI base URLs only). Each layer's `false` is an independent kill switch, and `None` IS the off state, so disabled has exactly one spelling. Tunables have no env layer (TOML > remote > default) and are clamped to their documented ranges.
+    /// Non-official `base_url` hosts default OFF: third-party providers/gateways often reject the non-standard doom-loop headers with 400. Explicit env or TOML `enabled = true` opts back in even on third-party hosts; remote `enabled = true` alone only applies to official xAI hosts.
     pub(crate) fn resolve_doom_loop_recovery(
         &self,
+        base_url: &str,
     ) -> Option<xai_grok_sampling_types::DoomLoopRecoveryPolicy> {
         use xai_grok_sampling_types::DoomLoopRecoveryPolicy as Policy;
         let remote = self
             .remote_settings
             .as_ref()
             .and_then(|s| s.doom_loop_recovery.as_ref());
-        let enabled = BoolFlag::env("GROK_DOOM_LOOP_RECOVERY")
+        let resolved = BoolFlag::env("GROK_DOOM_LOOP_RECOVERY")
             .config(self.doom_loop_recovery.enabled)
             .feature_flag(remote.and_then(|s| s.enabled))
             .default(true)
-            .resolve()
-            .value;
-        enabled.then(|| Policy {
+            .resolve();
+        let explicit_opt_in = matches!(resolved.source, ConfigSource::Env | ConfigSource::Config);
+        if !resolved.value || (!explicit_opt_in && !is_official_xai_base_url(base_url)) {
+            return None;
+        }
+        Some(Policy {
             max_threshold: self
                 .doom_loop_recovery
                 .max_threshold

@@ -1740,7 +1740,7 @@ pub(crate) async fn spawn_session_actor(
             skeptic_pool,
         }
     };
-    let doom_loop_recovery = effective_config.resolve_doom_loop_recovery();
+    let doom_loop_recovery = effective_config.resolve_doom_loop_recovery(&sampling_config.base_url);
     let text_repetition_guard = effective_config.resolve_text_repetition_guard();
     let resolved_tool_overrides: std::sync::Arc<
         arc_swap::ArcSwapOption<xai_grok_sampling_types::ToolOverrides>,

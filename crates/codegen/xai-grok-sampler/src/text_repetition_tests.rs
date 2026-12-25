@@ -450,7 +450,12 @@ fn reasoning_hex_dump_tail_does_not_trip_but_run_cap_holds() {
 #[test]
 fn chunk_positions_truncation_drops_expired_indices() {
     let mut guard = TextRepetitionGuard::new(TextRepetitionGuardPolicy::default());
-    let block = "Z".repeat(50);
+    // 多字符固定块：纯单字符窗口已被 D2 过滤（N4），这里验证的是哈希位置截断本身。
+    let block: String = "Zq7xR2mKpL9vN4bT8yW3sD6fG1hJ5kC0aE"
+        .chars()
+        .cycle()
+        .take(50)
+        .collect();
 
     // 前 200 字符里出现 2 次同一 50 字符块（远低于阈值 10，不会触发熔断）。
     let head = format!("{block} short gap {block}");
@@ -478,4 +483,195 @@ fn chunk_positions_truncation_drops_expired_indices() {
             .all(|positions| positions.windows(2).all(|pair| pair[0] < pair[1])),
         "同一哈希下的记录位置必须严格递增，不允许出现截断坍塌出的重复位置"
     );
+}
+
+// ── S1 小步修复定向回归（N1 / N2 / N4 / N5） ───────────────────────────────
+
+/// N1：`|` 在行中切分时属于同一句话的延续，不能被当成新行表格行而反复 reset_tracking。
+/// 真实换行后的表格行仍按行首表格豁免。
+#[test]
+fn mid_line_pipe_split_loop_still_trips() {
+    let part_a = "alpha beta gamma delta epsilon zeta eta theta kappa ";
+    let part_b = "| iota lambda mu sigma omicron rho tau phi\n";
+
+    for reasoning in [false, true] {
+        let mut guard = if reasoning {
+            TextRepetitionGuard::for_reasoning(
+                TextRepetitionGuardPolicy::default().reasoning_guard_policy(),
+            )
+        } else {
+            TextRepetitionGuard::new(TextRepetitionGuardPolicy::default())
+        };
+        let mut trip = None;
+        for _ in 0..40 {
+            if guard.on_text_chunk(part_a).is_some() {
+                trip = Some(());
+                break;
+            }
+            if guard.on_text_chunk(part_b).is_some() {
+                trip = Some(());
+                break;
+            }
+        }
+        assert!(
+            trip.is_some(),
+            "reasoning={reasoning}: 行中 | 切分的循环必须触发"
+        );
+    }
+
+    let mut table_guard = TextRepetitionGuard::new(TextRepetitionGuardPolicy::default());
+    assert!(
+        table_guard
+            .on_text_chunk("Header paragraph before the table.\n")
+            .is_none()
+    );
+    for row in 0..30 {
+        assert!(
+            table_guard
+                .on_text_chunk(&format!(
+                    "| {row} | same cell value | another repeated note |\n"
+                ))
+                .is_none(),
+            "真实换行后的表格行不得误报: row {row}"
+        );
+    }
+}
+
+/// N2：独立的 `" ="` 与单个 `"*"` token 不满足分隔线最小长度（3 个非空白字符），
+/// 不得触发 reset_tracking 或跳过喂入；标准 Markdown 分隔线仍然豁免。
+#[test]
+fn tiny_divider_tokens_are_not_exempt_but_markdown_dividers_stay_exempt() {
+    for reasoning in [false, true] {
+        let policy = TextRepetitionGuardPolicy::default();
+        let mut guard = if reasoning {
+            TextRepetitionGuard::for_reasoning(policy.reasoning_guard_policy())
+        } else {
+            TextRepetitionGuard::new(policy)
+        };
+        let mut tripped = false;
+        for _ in 0..60 {
+            for piece in [
+                "let value",
+                " =",
+                " compute_next_result_with_some_extra_padding_words_to_make_period_long\n",
+            ] {
+                if guard.on_text_chunk(piece).is_some() {
+                    tripped = true;
+                    break;
+                }
+            }
+            if tripped {
+                break;
+            }
+        }
+        assert!(
+            tripped,
+            "reasoning={reasoning}: 含独立 \" =\" token 的周期句必须触发"
+        );
+
+        let policy = TextRepetitionGuardPolicy::default();
+        let mut star_guard = if reasoning {
+            TextRepetitionGuard::for_reasoning(policy.reasoning_guard_policy())
+        } else {
+            TextRepetitionGuard::new(policy)
+        };
+        let mut star_trip = None;
+        'star_loop: for _ in 0..200 {
+            for piece in ["*", " "] {
+                if let Some(trip) = star_guard.on_text_chunk(piece) {
+                    star_trip = Some(trip);
+                    break 'star_loop;
+                }
+            }
+        }
+        let star_trip = star_trip.expect("reasoning={reasoning}: 逐个到达的 * 洪泛必须触发 D1");
+        assert_eq!(star_trip.trigger, TextRepetitionTrigger::IdenticalRun);
+    }
+
+    for valid in ["---", "===", "***", "___", "----\n", "===\n---\n"] {
+        assert!(divider_like(valid), "{valid:?} 应识别为 Markdown 分隔线");
+    }
+    for tiny in [" =", "*", "==", "-", "─"] {
+        assert!(
+            !divider_like(tiny),
+            "{tiny:?} 不足 3 个非空白字符，不应豁免"
+        );
+    }
+}
+
+/// N4：纯单字符长串（hex 字符串、行内代码、连续符号）不再进入 D2 窗口统计；
+/// 多字符周期洪泛（如原事故的 `4C` 串）仍由 D2 在千字符级捕获。
+#[test]
+fn single_character_runs_never_trip_but_multichar_floods_still_trip() {
+    let hex_text = format!("Hex string: `{}` done.\n", "0".repeat(2_000));
+
+    let mut reasoning_whole = TextRepetitionGuard::for_reasoning(
+        TextRepetitionGuardPolicy::default().reasoning_guard_policy(),
+    );
+    assert!(reasoning_whole.on_text_chunk(&hex_text).is_none());
+
+    let mut reasoning_chunked = TextRepetitionGuard::for_reasoning(
+        TextRepetitionGuardPolicy::default().reasoning_guard_policy(),
+    );
+    assert!(feed_chunked(&mut reasoning_chunked, &hex_text).is_none());
+
+    let mut at_text = TextRepetitionGuard::new(TextRepetitionGuardPolicy::default());
+    let at_run = format!("ASCII map row: {} end of row.\n", "@".repeat(2_000));
+    assert!(feed_chunked(&mut at_text, &at_run).is_none());
+
+    for reasoning in [false, true] {
+        let policy = TextRepetitionGuardPolicy::default();
+        let mut guard = if reasoning {
+            TextRepetitionGuard::for_reasoning(policy.reasoning_guard_policy())
+        } else {
+            TextRepetitionGuard::new(policy)
+        };
+        let flood = "4C".repeat(2_000);
+        let (trip, fed) = feed_chunked(&mut guard, &flood)
+            .expect("reasoning={reasoning}: 双字符 hex 周期洪泛仍须由 D2 触发");
+        assert_eq!(trip.trigger, TextRepetitionTrigger::ChunkPeriodicity);
+        assert!(
+            fed < 4_000,
+            "reasoning={reasoning}: 多字符洪泛应在千字符级触发，实际 {fed}"
+        );
+    }
+}
+
+/// N5：完整 Unicode 框线区间（双线、圆角、交叉边框字符）整行重复属于结构化排版，
+/// 整行单 delta 或任意切片喂入均不得误报。
+#[test]
+fn box_drawing_border_walls_never_trip() {
+    for line in [
+        format!("╔{}╗\n", "═".repeat(80)),
+        format!("╭{}╮\n", "─".repeat(80)),
+        format!("├{}┤\n", "─".repeat(80)),
+        format!("╒{}╕\n", "─".repeat(80)),
+    ] {
+        for reasoning in [false, true] {
+            let policy = TextRepetitionGuardPolicy::default();
+            let mut whole_guard = if reasoning {
+                TextRepetitionGuard::for_reasoning(policy.reasoning_guard_policy())
+            } else {
+                TextRepetitionGuard::new(policy)
+            };
+            for _ in 0..30 {
+                assert!(
+                    whole_guard.on_text_chunk(&line).is_none(),
+                    "reasoning={reasoning}: 整行框线不得触发: {line:?}"
+                );
+            }
+
+            let mut chunked_guard = if reasoning {
+                TextRepetitionGuard::for_reasoning(
+                    TextRepetitionGuardPolicy::default().reasoning_guard_policy(),
+                )
+            } else {
+                TextRepetitionGuard::new(TextRepetitionGuardPolicy::default())
+            };
+            assert!(
+                feed_chunked(&mut chunked_guard, &line.repeat(30)).is_none(),
+                "reasoning={reasoning}: 切片框线不得触发: {line:?}"
+            );
+        }
+    }
 }

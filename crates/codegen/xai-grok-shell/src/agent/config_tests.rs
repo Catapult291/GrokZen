@@ -1864,11 +1864,11 @@ fn user_override_parses_compactions_remaining_from_toml() {
         Some(CompactionsRemaining::Dynamic(true)),
     );
 }
-/// Automatic compaction is gone, so the per-model `compaction_at_tokens` value must stay out of
-/// the request headers even when it is configured. The sampler never derives `x-compaction-at`
-/// from it either (covered by the sampler crate's request-level test).
+/// 模型配置层 `sampling_config_for_model` 只解析并保留 `compaction_at_tokens`，暂不注入请求头；
+/// session 层 `reconstruct_full_config` 在未压缩摘要且模型开启该项时注入 `x-compaction-at`。
+/// sampler 自身也不根据字段单独合成头（见 sampler crate 请求级测试）。
 #[test]
-fn compaction_at_tokens_never_emits_the_auto_compaction_header() {
+fn sampling_config_for_model_defers_compaction_at_header_to_session() {
     use xai_grok_sampling_types::CompactionAtTokens;
     let mut model = test_model_entry(
         "grok-4.5",
@@ -1883,7 +1883,7 @@ fn compaction_at_tokens_never_emits_the_auto_compaction_header() {
     assert_eq!(
         config.compaction_at_tokens,
         Some(CompactionAtTokens::Enabled(true)),
-        "the compatibility field is still carried for parsing, not for sending"
+        "the model config layer keeps compaction_at_tokens parsed for session-level header injection"
     );
     assert!(!config.extra_headers.contains_key("x-compaction-at"));
     assert!(!config.extra_headers.contains_key("X-compaction-at"));
@@ -4586,6 +4586,83 @@ fn resolve_text_repetition_guard_reasoning_subconfig() {
     assert_eq!(p.max_identical_token_run, 64, "正文通道阈值不受影响");
 }
 
+const OFFICIAL_XAI_BASE_URL: &str = "https://api.x.ai/v1";
+
+/// Third-party `base_url` hosts default OFF (non-standard headers risk HTTP 400 there);
+/// explicit TOML or env `enabled = true` opts back in; official `api.x.ai` defaults ON.
+#[test]
+#[serial]
+fn resolve_doom_loop_recovery_base_url_gating() {
+    use crate::util::config::DoomLoopRecoverySettings;
+    unsafe { std::env::remove_var("GROK_DOOM_LOOP_RECOVERY") };
+    let default_cfg = Config::default();
+    assert!(
+        default_cfg
+            .resolve_doom_loop_recovery(OFFICIAL_XAI_BASE_URL)
+            .is_some()
+    );
+    assert!(
+        default_cfg
+            .resolve_doom_loop_recovery("https://API.X.AI/v1")
+            .is_some()
+    );
+
+    for third_party in [
+        "http://127.0.0.1:8471/v1",
+        "https://api.openai.com/v1",
+        "https://api.x.ai.evil.com/v1",
+        "https://evilx.ai/v1",
+        "not a url",
+    ] {
+        assert!(
+            default_cfg
+                .resolve_doom_loop_recovery(third_party)
+                .is_none(),
+            "third-party base_url must default off: {third_party}"
+        );
+    }
+
+    let remote_only_on = Config {
+        remote_settings: Some(crate::util::config::RemoteSettings {
+            doom_loop_recovery: Some(DoomLoopRecoverySettings {
+                enabled: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(
+        remote_only_on
+            .resolve_doom_loop_recovery("https://api.openai.com/v1")
+            .is_none(),
+        "remote enabled=true alone does not opt third-party hosts in"
+    );
+
+    let toml_on = Config {
+        doom_loop_recovery: DoomLoopRecoverySettings {
+            enabled: Some(true),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(
+        toml_on
+            .resolve_doom_loop_recovery("http://127.0.0.1:8471/v1")
+            .is_some(),
+        "explicit TOML enabled=true opts third-party hosts in"
+    );
+
+    unsafe { std::env::set_var("GROK_DOOM_LOOP_RECOVERY", "1") };
+    assert!(
+        default_cfg
+            .resolve_doom_loop_recovery("http://127.0.0.1:8471/v1")
+            .is_some(),
+        "explicit env GROK_DOOM_LOOP_RECOVERY=1 opts third-party hosts in"
+    );
+    unsafe { std::env::remove_var("GROK_DOOM_LOOP_RECOVERY") };
+}
+
 /// Gate precedence: env > `[doom_loop_recovery]` > remote settings > default(ON).
 /// The remote layer merges PER-FIELD from the nested `doom_loop_recovery` object, and each layer's `false` is an independent kill switch.
 /// One test covers the full ladder.
@@ -4596,7 +4673,7 @@ fn resolve_doom_loop_recovery_precedence() {
     unsafe { std::env::remove_var("GROK_DOOM_LOOP_RECOVERY") };
     let default_cfg = Config::default();
     let p = default_cfg
-        .resolve_doom_loop_recovery()
+        .resolve_doom_loop_recovery(OFFICIAL_XAI_BASE_URL)
         .expect("default is ON");
     assert_eq!(p.max_threshold, 64, "default tunables unchanged");
     assert_eq!(p.max_retries, 2, "default tunables unchanged");
@@ -4609,7 +4686,9 @@ fn resolve_doom_loop_recovery_precedence() {
         ..Default::default()
     };
     assert!(
-        toml_off.resolve_doom_loop_recovery().is_none(),
+        toml_off
+            .resolve_doom_loop_recovery(OFFICIAL_XAI_BASE_URL)
+            .is_none(),
         "TOML kill switch"
     );
     let remote_off = Config {
@@ -4623,12 +4702,16 @@ fn resolve_doom_loop_recovery_precedence() {
         ..Default::default()
     };
     assert!(
-        remote_off.resolve_doom_loop_recovery().is_none(),
+        remote_off
+            .resolve_doom_loop_recovery(OFFICIAL_XAI_BASE_URL)
+            .is_none(),
         "remote settings kill switch"
     );
     unsafe { std::env::set_var("GROK_DOOM_LOOP_RECOVERY", "0") };
     assert!(
-        default_cfg.resolve_doom_loop_recovery().is_none(),
+        default_cfg
+            .resolve_doom_loop_recovery(OFFICIAL_XAI_BASE_URL)
+            .is_none(),
         "env kill switch"
     );
     unsafe { std::env::remove_var("GROK_DOOM_LOOP_RECOVERY") };
@@ -4644,7 +4727,9 @@ fn resolve_doom_loop_recovery_precedence() {
         }),
         ..Default::default()
     };
-    let p = remote_on.resolve_doom_loop_recovery().expect("remote on");
+    let p = remote_on
+        .resolve_doom_loop_recovery(OFFICIAL_XAI_BASE_URL)
+        .expect("remote on");
     assert_eq!(p.max_threshold, 16);
     assert_eq!(p.max_retries, 1);
     assert_eq!(p.window_tokens, 1024);
@@ -4659,7 +4744,7 @@ fn resolve_doom_loop_recovery_precedence() {
         ..Default::default()
     };
     let p = partial_remote
-        .resolve_doom_loop_recovery()
+        .resolve_doom_loop_recovery(OFFICIAL_XAI_BASE_URL)
         .expect("default-on gate despite remote object omitting enabled");
     assert_eq!(p.max_threshold, 16, "remote tunable applies");
     assert_eq!(p.max_retries, 2, "unset field falls to the default");
@@ -4683,13 +4768,15 @@ fn resolve_doom_loop_recovery_precedence() {
         ..Default::default()
     };
     let p = config_over_remote
-        .resolve_doom_loop_recovery()
+        .resolve_doom_loop_recovery(OFFICIAL_XAI_BASE_URL)
         .expect("config on beats remote kill-switch");
     assert_eq!(p.max_threshold, 4);
     assert_eq!(p.max_retries, 3);
     unsafe { std::env::set_var("GROK_DOOM_LOOP_RECOVERY", "0") };
     assert!(
-        config_over_remote.resolve_doom_loop_recovery().is_none(),
+        config_over_remote
+            .resolve_doom_loop_recovery(OFFICIAL_XAI_BASE_URL)
+            .is_none(),
         "env wins over config + remote"
     );
     unsafe { std::env::remove_var("GROK_DOOM_LOOP_RECOVERY") };
@@ -4710,7 +4797,9 @@ fn doom_loop_recovery_section_parses_from_toml() {
     .unwrap();
     let cfg = Config::new_from_toml_cfg(&raw).unwrap();
     assert_eq!(cfg.doom_loop_recovery.enabled, Some(true));
-    let p = cfg.resolve_doom_loop_recovery().expect("enabled via toml");
+    let p = cfg
+        .resolve_doom_loop_recovery(OFFICIAL_XAI_BASE_URL)
+        .expect("enabled via toml");
     assert_eq!(p.max_threshold, 12);
     assert_eq!(p.max_retries, 1);
 }
@@ -4766,7 +4855,9 @@ fn resolve_doom_loop_recovery_clamps_tunables() {
         },
         ..Default::default()
     };
-    let p = cfg.resolve_doom_loop_recovery().expect("enabled");
+    let p = cfg
+        .resolve_doom_loop_recovery(OFFICIAL_XAI_BASE_URL)
+        .expect("enabled");
     assert_eq!(p.max_threshold, 64);
     assert_eq!(p.max_retries, 5);
     let cfg = Config {
@@ -4778,7 +4869,9 @@ fn resolve_doom_loop_recovery_clamps_tunables() {
         },
         ..Default::default()
     };
-    let p = cfg.resolve_doom_loop_recovery().expect("enabled");
+    let p = cfg
+        .resolve_doom_loop_recovery(OFFICIAL_XAI_BASE_URL)
+        .expect("enabled");
     assert_eq!(p.max_threshold, 2);
     assert_eq!(p.max_retries, 0, "0 retries is valid (observe-only)");
     for (raw, expected) in [
@@ -4798,7 +4891,9 @@ fn resolve_doom_loop_recovery_clamps_tunables() {
             },
             ..Default::default()
         };
-        let p = cfg.resolve_doom_loop_recovery().expect("enabled");
+        let p = cfg
+            .resolve_doom_loop_recovery(OFFICIAL_XAI_BASE_URL)
+            .expect("enabled");
         assert_eq!(p.window_tokens, expected, "window_tokens={raw}");
     }
 }

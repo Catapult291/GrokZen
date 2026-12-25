@@ -1043,8 +1043,8 @@ impl SessionActor {
             || self.tool_context.sampler_retry_only_before_output
         {
             sampler_config.doom_loop_recovery = None;
-            // The text-repetition guard stays armed for budgeted/one-shot streams too: it aborts
-            // (never resamples), which is exactly the sanctioned handling for poisoned output.
+            // The text-repetition guard stays armed for budgeted/one-shot streams too: because
+            // retry_only_before_output forbids retracting streamed output, a trip aborts without resampling.
         }
         // Carry over the session's per-chunk idle timeout via `SamplerConfig.idle_timeout_secs`
         sampler_config.idle_timeout_secs = Some(self.inference_idle_timeout.as_secs());
@@ -1202,10 +1202,12 @@ impl SessionActor {
     ) -> Result<SamplerFailureRecovery, acp::Error> {
         use xai_grok_sampler::SamplingErrorKind;
 
-        // The repetition guard already decided this turn is over: no compaction ladder, no
-        // transient budget, no error banner. Surface a dedicated cancelled outcome instead and
-        // let the turn loop end the turn under `cancellation_category = repetition_guard`.
+        // The repetition guard already decided this turn is over (bounded silent resample inside
+        // the sampler also failed): no compaction ladder, no transport budget, no error banner.
+        // Streamed tokens were already consumed upstream even though usage never arrived; mark the
+        // turn's usage incomplete so session totals/budgets do not silently record zero.
         if error.kind == SamplingErrorKind::TextRepetitionDetected {
+            self.mark_turn_usage_unaccounted();
             let trip = error.text_repetition.clone().unwrap_or(
                 xai_grok_sampling_types::TextRepetitionTrip {
                     trigger: xai_grok_sampling_types::TextRepetitionTrigger::IdenticalRun,
@@ -1215,8 +1217,8 @@ impl SessionActor {
             );
             return Ok(SamplerFailureRecovery::TurnCancelledByRepetitionGuard { trip });
         }
-        // 思考通道护栏同样终结该轮（本轮推理已不可信）；文案走独立的 reasoning 取消臂。
         if error.kind == SamplingErrorKind::ReasoningRepetitionDetected {
+            self.mark_turn_usage_unaccounted();
             let trip = error.text_repetition.clone().unwrap_or(
                 xai_grok_sampling_types::TextRepetitionTrip {
                     trigger: xai_grok_sampling_types::TextRepetitionTrigger::IdenticalRun,
@@ -1291,23 +1293,33 @@ impl SessionActor {
         // Genuine overflows already completed truncated in the quiet arm above
         // The remaining mid-salvage kinds (rate limit) take their terminal arms below
         if !mid_salvage_continuation && self.should_compact_on_error(&error).await {
-            // SAFETY: `should_compact_on_error` returned true only when `model_metadata.context_window` was Some(>0)
-            let cw = error
+            let reported_cw = error
                 .model_metadata
                 .as_ref()
                 .and_then(|m| m.context_window)
-                .expect("should_compact_on_error guarantees context_window");
-            {
+                .filter(|&cw| cw > 0);
+            // 第三方溢出（无 `x-grok-context-window` 头）回退用本地配置的 context_window。
+            let local_cw = if reported_cw.is_none() {
+                self.chat_state_handle
+                    .get_sampling_config()
+                    .await
+                    .map(|c| c.context_window.get())
+            } else {
+                None
+            };
+            if let Some(cw) = reported_cw.or(local_cw) {
                 let total_tokens = self.chat_state_handle.get_estimated_total_tokens().await;
                 let percentage = xai_token_estimation::usage_percentage_u8(total_tokens, cw);
 
-                // Update the in-memory sampling config's `context_window` if the model reported a different value (mirror the legacy path's bookkeeping)
-                if let Some(mut cfg) = self.chat_state_handle.get_sampling_config().await
-                    && let Some(new_cw) = std::num::NonZeroU64::new(cw)
-                    && self.compaction.context_window_override.is_none()
-                {
-                    cfg.context_window = self.context_window_after_overflow(&cfg, new_cw);
-                    self.chat_state_handle.update_sampling_config(cfg);
+                // Update the in-memory sampling config's `context_window` only when the server reported a window.
+                if let Some(reported_cw) = reported_cw {
+                    if let Some(mut cfg) = self.chat_state_handle.get_sampling_config().await
+                        && let Some(new_cw) = std::num::NonZeroU64::new(reported_cw)
+                        && self.compaction.context_window_override.is_none()
+                    {
+                        cfg.context_window = self.context_window_after_overflow(&cfg, new_cw);
+                        self.chat_state_handle.update_sampling_config(cfg);
+                    }
                 }
 
                 let trigger_info = compaction::AutoCompactTriggerInfo {

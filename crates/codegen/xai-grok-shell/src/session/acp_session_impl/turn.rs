@@ -2756,6 +2756,7 @@ impl SessionActor {
                 .and_then(|config| config.rate_limit_retry_threshold),
         );
         let mut transient_retry_attempts: u32 = 0;
+        let mut compact_on_error_resubmits: u32 = 0;
         let transient_retry_enabled = self.transient_retry_enabled;
         let mut turn_span_totals = TurnSpanTotals::default();
         let mut structured_output_retries: u32 = 0;
@@ -3042,6 +3043,13 @@ impl SessionActor {
                 })),
             );
             let mut request = request;
+            if let Some(reminder) = self.events.take_pending_guard_recovery_reminder() {
+                request.items.push(
+                    xai_grok_sampling_types::conversation::ConversationItem::system_reminder(
+                        reminder,
+                    ),
+                );
+            }
             request.x_grok_session_id = Some(self.session_info.id.to_string());
             request.x_grok_turn_idx =
                 Some(self.chat_state_handle.get_prompt_index().await.to_string());
@@ -3230,18 +3238,41 @@ impl SessionActor {
                     continue;
                 }
                 Ok(SamplerTurnOutcome::CompactAndResubmit) => {
+                    if compact_on_error_resubmits
+                        >= crate::session::acp_session::compaction::MAX_COMPACT_ON_ERROR_RESUBMITS
+                    {
+                        let message = "Context overflow persisted after bounded compaction retries"
+                            .to_string();
+                        let error_type = crate::extensions::notification::CONTEXT_LENGTH_ERROR_TYPE;
+                        tracing::warn!(
+                            compact_on_error_resubmits,
+                            %message,
+                            "compact-and-resubmit budget exhausted for this turn; failing instead of looping"
+                        );
+                        self.chat_state_handle
+                            .mark_usage_incomplete_nowait(true, true);
+                        self.send_xai_notification(XaiSessionUpdate::RetryState(
+                            crate::extensions::notification::RetryState::Failed {
+                                error_type: error_type.to_string(),
+                                message: message.clone(),
+                            },
+                        ))
+                        .await;
+                        return Err(acp::Error::internal_error().data(message));
+                    }
+                    compact_on_error_resubmits += 1;
                     auth_retry_schedule.reset_on_success();
                     transient_retry_attempts = 0;
                     turn_phases.record_sampling_retries(1);
                     continue;
                 }
                 Ok(SamplerTurnOutcome::TurnCancelledByRepetitionGuard { trip }) => {
-                    // Visible transcript note (handoff §5.3.2) and a model-visible reminder
-                    // (§5.3.3) so the next call does not blindly continue the poisoned output.
+                    // 改良路线 B 的有界静默重采样已在 sampler 内失败，这里退回取消：
+                    // UI 只给可见 Note；模型提醒仅挂到下一次请求的副本上，不落 chat_history。
                     let trigger = trip.trigger.as_str();
                     let notice = format!(
-                        "已自动中止本轮：检测到输出复读循环（连续 {} 次相同片段 / 触发器 {trigger}）。\
-                         可直接重试；若反复出现，建议 /compact 或新开会话。",
+                        "已自动中止本轮：检测到输出复读循环（触发器 {trigger}，阈值 {}），\
+                         自动重试 1 次后仍触发。可直接重试；若反复出现，建议新开会话。",
                         trip.threshold
                     );
                     self.send_hook_annotation_with_kind(
@@ -3249,11 +3280,13 @@ impl SessionActor {
                         &format!("\u{26a0} {notice}"),
                     )
                     .await;
-                    self.push_system_reminder(&format!(
-                        "The previous turn was automatically stopped because the model's output \
-                         entered a repetition loop (detector: {trigger}). Do not continue that \
-                         output; address the user's latest message afresh. If you notice yourself \
-                         repeating the same phrase, stop and ask the user for guidance."
+                    self.queue_next_request_reminder(&format!(
+                        "The previous turn was stopped by the output repetition guard (detector: \
+                         {trigger}, threshold: {threshold}). This client-side heuristic can \
+                         occasionally false-positive on symbol runs or structured text. Address \
+                         the user's latest request afresh without repeating the prior pattern; if \
+                         the user asks about this abort, inspect the local session logs normally.",
+                        threshold = trip.threshold,
                     ));
                     return Ok(TurnOutcome::Cancelled {
                         category: Some(
@@ -3267,13 +3300,12 @@ impl SessionActor {
                     });
                 }
                 Ok(SamplerTurnOutcome::TurnCancelledByReasoningRepetitionGuard { trip }) => {
-                    // 思考通道护栏触发：已流出的思考前缀留在 UI，中止本轮采样。
-                    // 文案附阈值与已生成字符数，便于区分真实死循环与误判。
+                    // 思考通道护栏在改良路线 B 的有界静默重采样后仍触发：退回取消，提醒不落盘。
                     let trigger = trip.trigger.as_str();
                     let notice = format!(
                         "已自动中止本轮：检测到思考（reasoning）流复读循环（触发器 {trigger}，\
-                         重复阈值 {threshold}，已生成 {generated} 字符）。\
-                         本轮已失败；若反复出现，建议更换模型或新开会话。",
+                         重复阈值 {threshold}，已生成 {generated} 字符），自动重试 1 次后仍触发。\
+                         本轮已中止；若反复出现，建议更换模型或新开会话。",
                         threshold = trip.threshold,
                         generated = trip.generated_chars,
                     );
@@ -3282,13 +3314,13 @@ impl SessionActor {
                         &format!("\u{26a0} {notice}"),
                     )
                     .await;
-                    self.push_system_reminder(&format!(
-                        "The previous turn was automatically stopped by the reasoning repetition \
-                         guard (detector: {trigger}, threshold: {threshold}, generated_chars: \
-                         {generated}). This client-side heuristic can occasionally false-positive \
-                         on symbol runs or structured text. Address the user's latest request; if \
-                         the user asks about this abort, inspect the local session logs and partial \
-                         reasoning normally.",
+                    self.queue_next_request_reminder(&format!(
+                        "The previous turn was stopped by the reasoning repetition guard (detector: \
+                         {trigger}, threshold: {threshold}, generated_chars: {generated}). This \
+                         client-side heuristic can occasionally false-positive on symbol runs or \
+                         structured text. Address the user's latest request afresh without \
+                         repeating the prior pattern; if the user asks about this abort, inspect \
+                         the local session logs normally.",
                         threshold = trip.threshold,
                         generated = trip.generated_chars,
                     ));
@@ -3439,6 +3471,7 @@ impl SessionActor {
             };
             auth_retry_schedule.reset_on_success();
             transient_retry_attempts = 0;
+            compact_on_error_resubmits = 0;
             self.transient_episode_start.set(None);
             let model_elapsed_ms = model_timer.elapsed().as_millis() as u64;
             let usage = response.usage.as_ref();

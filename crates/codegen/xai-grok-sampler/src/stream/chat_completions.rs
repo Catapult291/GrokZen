@@ -288,16 +288,10 @@ pub fn stream_chat_completions<'a>(
             );
         }
 
-        // Tool calls override the stop reason, even an explicit `length`.
-        // NOTE: the Messages backend has the opposite precedence: Length wins there
-        // Load-bearing; don't "fix" here
-        if !tool_calls.is_empty() {
-            if finish_reason == Some(StopReason::Length) {
-                tracing::warn!(
-                    request_id = %request_id,
-                    "tool calls mask a length-truncated response; arguments may be truncated"
-                );
-            }
+        // An explicit `length` finish wins over tool calls (matching Messages), so `LengthPolicy`
+        // and the shell `LengthSalvageStreak` gate truncated arguments and length-cut tool loops.
+        // Other stop reasons (e.g. `stop`) are still reported as ToolCalls when tool calls are present.
+        if !tool_calls.is_empty() && finish_reason != Some(StopReason::Length) {
             finish_reason = Some(StopReason::ToolCalls);
         }
 
@@ -599,10 +593,9 @@ mod tests {
         }
     }
 
-    /// Pins the load-bearing precedence: tool calls override an explicit `length` finish (opposite of the Messages backend).
-    /// See the NOTE at the override site.
+    /// Length finish wins over tool calls (matching Messages) so truncated arguments reach `LengthPolicy`.
     #[tokio::test]
-    async fn tool_calls_override_length_finish() {
+    async fn length_finish_wins_over_tool_calls() {
         let tool_chunk = make_chunk(vec![ChatChunkDelta {
             role: None,
             content: None,
@@ -633,10 +626,10 @@ mod tests {
 
         match events.last().unwrap() {
             SamplingEvent::Completed { response, .. } => {
-                assert_eq!(response.stop_reason, Some(StopReason::ToolCalls));
+                assert_eq!(response.stop_reason, Some(StopReason::Length));
                 assert_eq!(response.tool_calls().len(), 1);
             }
-            other => panic!("expected Completed(ToolCalls), got {other:?}"),
+            other => panic!("expected Completed(Length), got {other:?}"),
         }
     }
 

@@ -43,9 +43,15 @@ fn sanitize_tool_arguments(id: &str, name: &str, arguments: Arc<str>) -> Arc<str
             tool_call_id = id,
             tool_name = name,
             args_preview = truncate_bytes(&arguments, 200),
-            "Tool call has invalid JSON arguments; replacing with {{}} to prevent provider 400"
+            "Tool call has invalid JSON arguments; preserving original text under a placeholder key"
         );
-        Arc::<str>::from("{}")
+        // Keep the original clue inside a valid JSON object. Replacing with `{}` taught the model
+        // to re-issue empty-object calls (e.g. `get_task_output {}`), and could run default-only tools.
+        serde_json::json!({
+            "_unparsed_arguments": truncate_bytes(&arguments, 4_000),
+        })
+        .to_string()
+        .into()
     } else {
         arguments
     }
@@ -641,7 +647,7 @@ pub enum LengthVerdict {
 impl LengthPolicy {
     /// The fail-vs-salvage decision for a completed response, including the `Length` stop-reason check.
     /// The xAI server never emits a completed `tool_calls` entry for a truncated call.
-    /// ChatCompletions and Responses rewrite Length-with-tools to `ToolCalls` at the stream layer, so those never reach it.
+    /// ChatCompletions and Responses keep `Length` on length cuts with tool calls, so incomplete arguments fail here.
     pub fn verdict(self, response: &ConversationResponse) -> LengthVerdict {
         if response.stop_reason != Some(StopReason::Length) {
             return LengthVerdict::Pass;
@@ -901,7 +907,7 @@ pub struct ConversationResponse {
     /// Provider message id (Messages `message.id`); `None` on backends that do not carry one (OAI Chat Completions / Responses).
     pub message_id: Option<String>,
     /// Wire stop reason before it collapses into [`StopReason`]: verbatim on the Messages backend.
-    /// On the Responses backend only length cuts on tool-less turns are carried.
+    /// On the Responses backend length cuts (including tool-bearing length cuts) are carried in the Messages vocabulary.
     /// `None` when unreported.
     pub raw_stop_reason: Option<String>,
     /// The provider's matched stop sequence (Messages API `message_delta.stop_sequence`).

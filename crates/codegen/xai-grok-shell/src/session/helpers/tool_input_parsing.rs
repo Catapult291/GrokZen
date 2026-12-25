@@ -470,6 +470,54 @@ mod tests {
 
     // ── try_repair_truncated_json ─────────────────────────────────────
 
+    /// Pin `classify_args_origin` and the repaired values on real `01a12f40` samples.
+    /// Historical `task_ids: []` came from `RawFallback` `{"raw": ...}` (before `ecd9a1ed`),
+    /// never from `try_repair_truncated_json` emptying a non-empty list.
+    #[test]
+    fn real_01a12f40_samples_pin_origin_and_repair_branch() {
+        #[derive(Debug, serde::Deserialize)]
+        struct TaskLikeInput {
+            #[serde(default)]
+            task_ids: Vec<String>,
+            #[serde(default)]
+            #[allow(dead_code)]
+            timeout_ms: Option<u64>,
+        }
+
+        // 1. Cut right after `"timeout_ms": ` -> conservative repair drops trailing key, keeps task_ids.
+        let s1 = r#"{"task_ids": ["call_dd193397047a47d5991a9cae"], "timeout_ms": "#;
+        assert_eq!(classify_args_origin(s1), ArgsOrigin::Repaired);
+        let r1 = try_repair_truncated_json(s1).expect("repair s1");
+        assert_eq!(
+            r1["task_ids"],
+            serde_json::json!(["call_dd193397047a47d5991a9cae"])
+        );
+        assert!(r1.get("timeout_ms").is_none());
+        assert!(serde_json::from_value::<TaskLikeInput>(r1).is_ok());
+
+        // 2. Spliced nested truncation -> conservative repair leaves `timeout_ms` as an object, failing schema.
+        let s2 = r#"{"task_ids": ["call_dd193397047a47d5991a9cae"], "timeout_ms": {"task_ids": ["call_dd193397047a47d5991a9cae"], "timeout_ms": "#;
+        assert_eq!(classify_args_origin(s2), ArgsOrigin::Repaired);
+        let r2 = try_repair_truncated_json(s2).expect("repair s2");
+        assert!(r2.get("timeout_ms").is_some_and(|v| v.is_object()));
+        assert!(serde_json::from_value::<TaskLikeInput>(r2).is_err());
+
+        // 3. Valid JSON with wrong value type -> Parsed (not truncation recovery).
+        let s3 = r#"{"task_ids": ["call_dd193397047a47d5991a9cae"], "timeout_ms": {}}"#;
+        assert_eq!(classify_args_origin(s3), ArgsOrigin::Parsed);
+        assert!(serde_json::from_str::<TaskLikeInput>(s3).is_err());
+
+        // 4. Truncation before any complete member repairs to `{}` (Repaired, not RawFallback).
+        let s4 = r#"{"timeout_ms": "#;
+        assert_eq!(classify_args_origin(s4), ArgsOrigin::Repaired);
+        assert_eq!(try_repair_truncated_json(s4), Some(serde_json::json!({})));
+
+        // 5. Non-JSON text without a salvageable object -> RawFallback.
+        let s5 = "not valid json at all";
+        assert_eq!(classify_args_origin(s5), ArgsOrigin::RawFallback);
+        assert!(try_repair_truncated_json(s5).is_none());
+    }
+
     #[test]
     fn repair_drops_dangling_key_with_no_value() {
         // Live cline-pass signature: emission stops right after `"timeout": `.
