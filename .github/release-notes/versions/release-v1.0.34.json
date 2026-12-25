@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "tag": "release-v1.0.34",
+  "prerelease": false,
+  "previous_tag": "release-v1.0.33",
+  "community": [
+    {
+      "text": "思考复读护栏修复：减少符号串与 hex 内容引发的误中止，并修正历史窗口截断与字符计数。",
+      "commits": [
+        "2429507b8238771a75dc2afed16a5eba1723dea9"
+      ]
+    }
+  ],
+  "upstream": []
+}

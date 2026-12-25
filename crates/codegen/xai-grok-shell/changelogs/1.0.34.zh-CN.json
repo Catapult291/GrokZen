@@ -1,7 +1,7 @@
 [
   {
     "category": "fixes",
-    "description": "**Markdown 标题**现在会正确应用主题颜色。",
+    "description": "**思考复读护栏** —— 减少符号串与 hex 内容引发的误中止，并修正历史窗口截断索引与字符计数。",
     "breaking_change": false
   }
 ]

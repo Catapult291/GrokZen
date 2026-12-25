@@ -1,7 +1,7 @@
 [
   {
     "category": "fixes",
-    "description": "**Markdown headings** now receive theme colors correctly.",
+    "description": "**Reasoning repetition guard** — Reduced false positives on symbol runs and hex dumps, and fixed history-window index truncation and character counting.",
     "breaking_change": false
   }
 ]
