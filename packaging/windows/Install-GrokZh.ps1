@@ -76,14 +76,22 @@ function Remove-PreviousCommunityInstall {
         Assert-NoReparsePointInPath -Path $resolved -Label '旧版本目录'
         Assert-NoReparsePointTree -Path $resolved -Label '旧版本目录'
         $markerPath = Join-Path $resolved '.grok-zh-install.json'
-        $marker = Get-Content -LiteralPath $markerPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($marker.product -cne 'grok-build-zh' -or !(Test-SamePath $marker.install_dir $currentPath)) { return $Backup }
+        $manifestPath = Join-Path $resolved 'SHA256SUMS.txt'
+        $marker = $null
+        if (Test-Path -LiteralPath $markerPath -PathType Leaf) {
+            $marker = Get-Content -LiteralPath $markerPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($marker.product -cne 'grok-build-zh' -or !(Test-SamePath $marker.install_dir $currentPath)) { return $Backup }
+        } elseif (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+            return $Backup
+        }
         # A marker alone does not authorize removing personal files. Only the
         # old manifest and known generated launch/update files are disposable.
+        # A partial cleanup from an older version may have already deleted the
+        # marker; the manifest and allowlist still bound it to program files.
         $known = @('.grok-zh-install.json', '.grok-zh-update-result.json', 'grok-zh.exe.update.lock', 'SHA256SUMS.txt', 'grok.cmd', 'agent.cmd', 'BUILD-INFO.txt', 'LICENSE-grok-build.txt',
             'licenses\ripgrep\COPYING', 'licenses\ripgrep\LICENSE-MIT', 'licenses\ripgrep\UNLICENSE',
             'licenses\project\THIRD-PARTY-NOTICES', 'licenses\project\THIRD_PARTY_NOTICES.md', 'licenses\project\NOTICE')
-        foreach ($line in Get-Content -LiteralPath (Join-Path $resolved 'SHA256SUMS.txt') -Encoding UTF8) {
+        foreach ($line in Get-Content -LiteralPath $manifestPath -Encoding UTF8) {
             if ($line -match '^[a-fA-F0-9]{64}  (.+)$') { $known += $matches[1].Replace('/', '\') }
         }
         # Match only the updater's exact top-level backup/download/candidate
@@ -96,11 +104,12 @@ function Remove-PreviousCommunityInstall {
                     (Get-FileHash -LiteralPath $preserved).Hash -cne (Get-FileHash -LiteralPath $file.FullName).Hash) { return $Backup }
             } elseif ($relative -notin $known -and
                 $relative -cnotmatch '^grok-zh\.exe\.(?:old(?:\.[0-9]+-[0-9]+\.old)?|[0-9]+-[0-9]+\.(?:download\.zip|candidate\.exe))$') { return $Backup }
-            # Avoid partially deleting a backup still held by a running process.
-            $handle = [IO.File]::Open($file.FullName, 'Open', 'Read', 'None')
+            # Running EXE images still allow read-only opens on Windows; request
+            # ReadWrite so a live executable fails preflight before any deletion.
+            $handle = [IO.File]::Open($file.FullName, 'Open', 'ReadWrite', 'None')
             $handle.Dispose()
         }
-        $previousProperty = $marker.PSObject.Properties['previous_install_backup']
+        $previousProperty = if ($null -ne $marker) { $marker.PSObject.Properties['previous_install_backup'] } else { $null }
         $pendingOlder = if ($previousProperty -and $previousProperty.Value) {
             Remove-PreviousCommunityInstall -Backup $previousProperty.Value -Current $currentPath -Depth ($Depth + 1)
         } else { $null }

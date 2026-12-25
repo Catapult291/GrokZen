@@ -684,7 +684,8 @@ function Remove-OnlinePreviousPortable {
                 if ($relative -notin $known -and
                     $relative -cnotmatch '^grok-zh\.exe\.(?:old(?:\.[0-9]+-[0-9]+\.old)?|[0-9]+-[0-9]+\.(?:download\.zip|candidate\.exe))$') { return $Backup }
             }
-            $handle = [IO.File]::Open($item.FullName, 'Open', 'Read', 'None')
+            # Running EXE images allow read-only opens; ReadWrite blocks them.
+            $handle = [IO.File]::Open($item.FullName, 'Open', 'ReadWrite', 'None')
             $handle.Dispose()
         }
         $older = Get-OnlineProperty $oldMarker 'previous_portable_backup'

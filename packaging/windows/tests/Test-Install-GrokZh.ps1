@@ -322,6 +322,61 @@ try {
         -GrokHome (Join-Path $testRoot 'unused-home') -NoPathUpdate -Confirm:$false
     Assert-True (@(Get-ChildItem -LiteralPath $testRoot -Directory -Filter 'default-install.previous.*').Count -eq 0) '下一次升级清理已释放的整条旧备份链'
 
+    # A running EXE image allows read-only opens but blocks deletion. Preflight
+    # must reject it before deleting any file or the ownership marker.
+    $liveExePath = Join-Path $defaultInstall 'grok-zh.exe'
+    Copy-Item -LiteralPath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Destination $liveExePath -Force
+    $liveProcess = Start-Process -FilePath $liveExePath `
+        -ArgumentList @('-NoLogo', '-NoProfile', '-Command', 'Start-Sleep -Seconds 60') `
+        -PassThru -WindowStyle Hidden
+    $liveBackup = $null
+    try {
+        & $installer -PackageDir $package -InstallDir $defaultInstall `
+            -GrokHome (Join-Path $testRoot 'unused-home') -NoPathUpdate -Confirm:$false -WarningAction SilentlyContinue
+        $liveMarker = Get-Content -LiteralPath (Join-Path $defaultInstall '.grok-zh-install.json') -Raw | ConvertFrom-Json
+        $liveBackup = [string]$liveMarker.previous_install_backup
+        Assert-True ($liveBackup -and (Test-Path -LiteralPath $liveBackup -PathType Container)) '运行中的旧 EXE 未保留备份'
+        Assert-True (Test-Path -LiteralPath (Join-Path $liveBackup '.grok-zh-install.json') -PathType Leaf) '运行中的旧 EXE 导致归属标记被部分删除'
+        Assert-True (Test-Path -LiteralPath (Join-Path $liveBackup 'agent-zh.cmd') -PathType Leaf) '运行中的旧 EXE 导致旧程序文件被部分删除'
+    } finally {
+        if (!$liveProcess.HasExited) { Stop-Process -Id $liveProcess.Id -Force }
+        $liveProcess.WaitForExit()
+    }
+    & $installer -PackageDir $package -InstallDir $defaultInstall `
+        -GrokHome (Join-Path $testRoot 'unused-home') -NoPathUpdate -Confirm:$false
+    Assert-True (!(Test-Path -LiteralPath $liveBackup)) '进程退出后未清理保留的旧备份'
+
+    # A partial remnant whose marker was already removed is still cleaned when
+    # it holds only manifest/known program files, and extra data keeps it safe.
+    $remnant = Join-Path $testRoot 'default-install.previous.20261223-122312-abcdef12'
+    New-Item -ItemType Directory -Path $remnant | Out-Null
+    foreach ($name in @('SHA256SUMS.txt', 'grok-zh.exe', 'rg.exe', 'LICENSE-grok-build.txt')) {
+        Copy-Item -LiteralPath (Join-Path $defaultInstall $name) -Destination (Join-Path $remnant $name)
+    }
+    $activeMarkerPath = Join-Path $defaultInstall '.grok-zh-install.json'
+    $activeMarker = Get-Content -LiteralPath $activeMarkerPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $activeMarker.previous_install_backup = $remnant
+    [IO.File]::WriteAllText($activeMarkerPath, ($activeMarker | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
+    & $installer -PackageDir $package -InstallDir $defaultInstall `
+        -GrokHome (Join-Path $testRoot 'unused-home') -NoPathUpdate -Confirm:$false
+    Assert-True (!(Test-Path -LiteralPath $remnant)) '缺少归属标记的纯程序残缺目录未被清理'
+
+    $remnantWithData = Join-Path $testRoot 'default-install.previous.20261223-122312-abcdef34'
+    New-Item -ItemType Directory -Path $remnantWithData | Out-Null
+    Copy-Item -LiteralPath (Join-Path $defaultInstall 'SHA256SUMS.txt') -Destination (Join-Path $remnantWithData 'SHA256SUMS.txt')
+    Set-Content -LiteralPath (Join-Path $remnantWithData '个人文件.txt') -Value 'keep-me' -Encoding UTF8
+    $activeMarker = Get-Content -LiteralPath $activeMarkerPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $activeMarker.previous_install_backup = $remnantWithData
+    [IO.File]::WriteAllText($activeMarkerPath, ($activeMarker | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
+    & $installer -PackageDir $package -InstallDir $defaultInstall `
+        -GrokHome (Join-Path $testRoot 'unused-home') -NoPathUpdate -Confirm:$false -WarningAction SilentlyContinue
+    Assert-True (Test-Path -LiteralPath (Join-Path $remnantWithData '个人文件.txt') -PathType Leaf) '缺少标记但含个人数据的目录被误删'
+    Remove-Item -LiteralPath (Join-Path $remnantWithData '个人文件.txt') -Force
+    & $installer -PackageDir $package -InstallDir $defaultInstall `
+        -GrokHome (Join-Path $testRoot 'unused-home') -NoPathUpdate -Confirm:$false
+    Assert-True (!(Test-Path -LiteralPath $remnantWithData)) '个人数据移出后残缺目录仍未被清理'
+    Assert-True (!(Get-Content -LiteralPath $activeMarkerPath -Raw -Encoding UTF8 | ConvertFrom-Json).previous_install_backup) '清理后仍保留备份引用'
+
     Set-Content -LiteralPath (Join-Path $defaultInstall '个人文件.txt') -Value 'keep-me' -Encoding UTF8
     & $installer -PackageDir $package -InstallDir $defaultInstall `
         -GrokHome (Join-Path $testRoot 'unused-home') -NoPathUpdate -Confirm:$false
