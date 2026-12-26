@@ -377,6 +377,21 @@ try {
     Assert-True (!(Test-Path -LiteralPath $remnantWithData)) '个人数据移出后残缺目录仍未被清理'
     Assert-True (!(Get-Content -LiteralPath $activeMarkerPath -Raw -Encoding UTF8 | ConvertFrom-Json).previous_install_backup) '清理后仍保留备份引用'
 
+    # A deeper partial remnant missing BOTH marker and manifest, with a read-only
+    # known file left behind, must also be cleaned on the next upgrade.
+    $doubleRemnant = Join-Path $testRoot 'default-install.previous.20261223-122312-abcdef56'
+    New-Item -ItemType Directory -Path $doubleRemnant | Out-Null
+    foreach ($name in @('grok-zh.exe', 'rg.exe', 'agent-zh.cmd', 'BUILD-INFO.txt')) {
+        Copy-Item -LiteralPath (Join-Path $defaultInstall $name) -Destination (Join-Path $doubleRemnant $name)
+    }
+    (Get-Item -LiteralPath (Join-Path $doubleRemnant 'BUILD-INFO.txt')).Attributes = [IO.FileAttributes]::ReadOnly
+    $activeMarker = Get-Content -LiteralPath $activeMarkerPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $activeMarker.previous_install_backup = $doubleRemnant
+    [IO.File]::WriteAllText($activeMarkerPath, ($activeMarker | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
+    & $installer -PackageDir $package -InstallDir $defaultInstall `
+        -GrokHome (Join-Path $testRoot 'unused-home') -NoPathUpdate -Confirm:$false
+    Assert-True (!(Test-Path -LiteralPath $doubleRemnant)) '缺标记与清单且含只读文件的纯程序残骸未被清理'
+
     Set-Content -LiteralPath (Join-Path $defaultInstall '个人文件.txt') -Value 'keep-me' -Encoding UTF8
     & $installer -PackageDir $package -InstallDir $defaultInstall `
         -GrokHome (Join-Path $testRoot 'unused-home') -NoPathUpdate -Confirm:$false

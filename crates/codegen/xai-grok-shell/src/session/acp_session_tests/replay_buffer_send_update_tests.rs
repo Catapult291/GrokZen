@@ -133,7 +133,7 @@ pub(super) async fn make_replay_send_update_fixture() -> ReplaySendUpdateFixture
         resolved_tool_overrides: std::sync::Arc::new(arc_swap::ArcSwapOption::empty()),
         compactions_remaining: std::cell::Cell::new(None),
         compaction_at_tokens: std::cell::Cell::new(None),
-        doom_loop_recovery: None,
+        doom_loop_recovery: std::cell::Cell::new(None),
         text_repetition_guard: None,
         doom_loop_turn_tally: Default::default(),
         file_state_tracker: Arc::new(FileStateTracker::new()),
@@ -630,6 +630,7 @@ async fn preserve_switch_applies_the_live_selection_while_supported() {
                             context_window: 256_000,
                             ..xai_grok_sampler::SamplerConfig::default()
                         },
+                        doom_loop_recovery: None,
                         use_concise: false,
                         is_family_switch: false,
                         apply_prompt_override: false,

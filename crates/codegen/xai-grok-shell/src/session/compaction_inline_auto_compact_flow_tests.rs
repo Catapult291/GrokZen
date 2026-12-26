@@ -117,7 +117,7 @@ async fn create_test_actor(
         resolved_tool_overrides: std::sync::Arc::new(arc_swap::ArcSwapOption::empty()),
         compactions_remaining: std::cell::Cell::new(None),
         compaction_at_tokens: std::cell::Cell::new(None),
-        doom_loop_recovery: None,
+        doom_loop_recovery: std::cell::Cell::new(None),
         text_repetition_guard: None,
         doom_loop_turn_tally: Default::default(),
         file_state_tracker: Arc::new(FileStateTracker::new()),
@@ -914,6 +914,7 @@ async fn family_switch_compacts_lossy_with_new_model() {
             actor
                 .handle_set_session_model(crate::session::SessionModelSwitch {
                     sampling_config: switch_target_config("new-model", server.url()),
+                    doom_loop_recovery: None,
                     use_concise: false,
                     is_family_switch: true,
                     apply_prompt_override: false,

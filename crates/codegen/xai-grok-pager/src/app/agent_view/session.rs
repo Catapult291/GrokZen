@@ -1262,7 +1262,8 @@ impl AgentView {
     /// No-op for gateway/chat-kind sessions: local GetSessionInfo / sampler breakdowns must not populate the context bar (remote owns context).
     /// High-water: the bar never regresses inside one binding epoch — a snapshot with a
     /// smaller `used` than the displayed value keeps the displayed value (the
-    /// `a -> b` estimate-to-confirmed dip). Legitimate resets (compaction,
+    /// `a -> b` estimate-to-confirmed dip). `total` still follows the newest nonzero report
+    /// so window switches resize the denominator immediately. Legitimate resets (compaction,
     /// rewind, session rebind) go through [`Self::reset_context_used`].
     pub fn apply_full_context_info(&mut self, next: xai_grok_shell::session::ContextInfo) {
         if self.chat_kind {
@@ -1271,7 +1272,9 @@ impl AgentView {
         }
         match self.context_state.as_mut() {
             Some(cur) if next.used < cur.used => {
-                cur.total = next.total.max(cur.total);
+                if next.total > 0 {
+                    cur.total = next.total;
+                }
                 cur.usage_pct = xai_token_estimation::usage_percentage_u8(cur.used, cur.total);
                 cur.free_tokens = xai_token_estimation::free_tokens(cur.total, cur.used);
             }

@@ -81,18 +81,19 @@ function Remove-PreviousCommunityInstall {
         if (Test-Path -LiteralPath $markerPath -PathType Leaf) {
             $marker = Get-Content -LiteralPath $markerPath -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($marker.product -cne 'grok-build-zh' -or !(Test-SamePath $marker.install_dir $currentPath)) { return $Backup }
-        } elseif (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-            return $Backup
         }
         # A marker alone does not authorize removing personal files. Only the
         # old manifest and known generated launch/update files are disposable.
-        # A partial cleanup from an older version may have already deleted the
-        # marker; the manifest and allowlist still bound it to program files.
-        $known = @('.grok-zh-install.json', '.grok-zh-update-result.json', 'grok-zh.exe.update.lock', 'SHA256SUMS.txt', 'grok.cmd', 'agent.cmd', 'BUILD-INFO.txt', 'LICENSE-grok-build.txt',
+        # A partial cleanup may already have deleted the marker and/or manifest;
+        # the strict directory name and fixed allowlist still bound the tree to
+        # program files, and any unknown file keeps the directory untouched.
+        $known = @('grok-zh.exe', 'rg.exe', 'agent-zh.cmd', '.grok-zh-install.json', '.grok-zh-update-result.json', 'grok-zh.exe.update.lock', 'SHA256SUMS.txt', 'grok.cmd', 'agent.cmd', 'BUILD-INFO.txt', 'LICENSE-grok-build.txt',
             'licenses\ripgrep\COPYING', 'licenses\ripgrep\LICENSE-MIT', 'licenses\ripgrep\UNLICENSE',
             'licenses\project\THIRD-PARTY-NOTICES', 'licenses\project\THIRD_PARTY_NOTICES.md', 'licenses\project\NOTICE')
-        foreach ($line in Get-Content -LiteralPath $manifestPath -Encoding UTF8) {
-            if ($line -match '^[a-fA-F0-9]{64}  (.+)$') { $known += $matches[1].Replace('/', '\') }
+        if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+            foreach ($line in Get-Content -LiteralPath $manifestPath -Encoding UTF8) {
+                if ($line -match '^[a-fA-F0-9]{64}  (.+)$') { $known += $matches[1].Replace('/', '\') }
+            }
         }
         # Match only the updater's exact top-level backup/download/candidate
         # names; unrelated archives and files in nested directories stay protected.
@@ -104,9 +105,11 @@ function Remove-PreviousCommunityInstall {
                     (Get-FileHash -LiteralPath $preserved).Hash -cne (Get-FileHash -LiteralPath $file.FullName).Hash) { return $Backup }
             } elseif ($relative -notin $known -and
                 $relative -cnotmatch '^grok-zh\.exe\.(?:old(?:\.[0-9]+-[0-9]+\.old)?|[0-9]+-[0-9]+\.(?:download\.zip|candidate\.exe))$') { return $Backup }
-            # Running EXE images still allow read-only opens on Windows; request
-            # ReadWrite so a live executable fails preflight before any deletion.
-            $handle = [IO.File]::Open($file.FullName, 'Open', 'ReadWrite', 'None')
+            # Running EXE images allow read-only opens; ReadWrite catches them and
+            # exclusive locks on non-EXE files (such as the update lock). Files with
+            # the ReadOnly attribute only need a Read open to verify they are not locked.
+            $access = if (($file.Attributes -band [IO.FileAttributes]::ReadOnly) -ne 0) { [IO.FileAccess]::Read } else { [IO.FileAccess]::ReadWrite }
+            $handle = [IO.File]::Open($file.FullName, 'Open', $access, [IO.FileShare]::None)
             $handle.Dispose()
         }
         $previousProperty = if ($null -ne $marker) { $marker.PSObject.Properties['previous_install_backup'] } else { $null }

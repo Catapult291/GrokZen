@@ -171,7 +171,7 @@ pub(crate) async fn apply(
     let supported_context_windows = std::iter::once(model.info().context_window)
         .chain(model.info().context_windows.iter().copied())
         .collect();
-    let (new_threshold, system_prompt_label) = {
+    let (new_threshold, system_prompt_label, doom_loop_recovery) = {
         let cfg = agent.cfg.borrow();
         (
             crate::util::config::resolve_auto_compact_threshold_percent(
@@ -184,6 +184,7 @@ pub(crate) async fn apply(
                 model_id.0.as_ref(),
                 Some(model.info()),
             ),
+            cfg.resolve_doom_loop_recovery(&model_sampling.base_url),
         )
     };
     let gate_closed = !handle
@@ -241,6 +242,7 @@ pub(crate) async fn apply(
     let _ = handle.cmd_tx.send(SessionCommand::SetSessionModel {
         switch: SessionModelSwitch {
             sampling_config: model_sampling,
+            doom_loop_recovery,
             use_concise,
             is_family_switch,
             apply_prompt_override,

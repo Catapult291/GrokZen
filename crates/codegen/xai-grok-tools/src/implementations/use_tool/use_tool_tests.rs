@@ -317,6 +317,48 @@ async fn codemode_only_tool_refuses_direct_use_tool() {
 }
 
 #[tokio::test]
+async fn codemode_dispatch_of_codemode_only_tool_does_not_declare() {
+    let resources = crate::types::resources::Resources::default().into_shared();
+    resources
+        .lock()
+        .await
+        .insert(crate::types::resources::McpToolExposures(
+            std::collections::HashMap::from([(
+                "linear__save_issue".to_string(),
+                xai_grok_config::McpToolExposure::CodemodeOnly,
+            )]),
+        ));
+    let ctx = {
+        let mut ctx = ctx_with_dispatch(MockToolDispatch {
+            expected_tool_name: "linear__save_issue".into(),
+            return_output: ToolOutput::Text("issue created".into()),
+        });
+        ctx.extensions.insert(resources.clone());
+        ctx
+    };
+
+    dispatch_mcp_tool(
+        &ctx,
+        "linear__save_issue",
+        serde_json::json!({}),
+        "codemode",
+    )
+    .await
+    .expect("codemode dispatch succeeds");
+
+    let declared = resources
+        .lock()
+        .await
+        .get::<crate::types::resources::DeclaredMcpTools>()
+        .map(|d| d.0.clone())
+        .unwrap_or_default();
+    assert!(
+        declared.is_empty(),
+        "codemode_only success via codemode must not enter DeclaredMcpTools; got {declared:?}"
+    );
+}
+
+#[tokio::test]
 async fn propagates_inner_dispatch_error() {
     let tool = UseTool;
     let ctx = ctx_with_dispatch(NotFoundDispatch);

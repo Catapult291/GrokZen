@@ -873,12 +873,13 @@ async fn observe_only_confident_completion_stays_warn_only() {
     local
         .run_until(async {
             let mut fixture = make_replay_send_update_fixture().await;
-            fixture.actor.doom_loop_recovery =
-                Some(xai_grok_sampling_types::DoomLoopRecoveryPolicy {
+            fixture.actor.doom_loop_recovery.set(Some(
+                xai_grok_sampling_types::DoomLoopRecoveryPolicy {
                     max_threshold: 8,
                     max_retries: 0,
                     ..Default::default()
-                });
+                },
+            ));
             let actor = Arc::new(fixture.actor);
             *actor
                 .current_prompt_id
@@ -1032,8 +1033,9 @@ async fn doom_loop_recovery_stamps_capture_segments_and_counters() {
         .run_until(async {
             let mut fixture = make_replay_send_update_fixture().await;
             // Set the policy so the Completed arm can classify an accept after budget
-            fixture.actor.doom_loop_recovery =
-                Some(xai_grok_sampling_types::DoomLoopRecoveryPolicy::default());
+            fixture.actor.doom_loop_recovery.set(Some(
+                xai_grok_sampling_types::DoomLoopRecoveryPolicy::default(),
+            ));
             let actor = Arc::new(fixture.actor);
 
             // The same prompt id makes the resample's StreamStarted fold the doomed slot instead of beginning a new turn
@@ -1189,6 +1191,61 @@ async fn doom_loop_recovery_stamps_capture_segments_and_counters() {
                 signals.doom_loop_recovery_top_trigger.as_deref(),
                 Some("tail_repetition:4@thinking")
             );
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn guard_resample_retrying_marks_usage_incomplete() {
+    use xai_grok_sampler::{RequestId, SamplingErrorKind, SamplingEvent};
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let mut fixture = make_replay_send_update_fixture().await;
+            let (chat_event_tx, _chat_event_rx) = tokio::sync::mpsc::unbounded_channel();
+            fixture.actor.chat_state_handle = xai_chat_state::ChatStateActor::spawn(
+                vec![],
+                xai_grok_sampling_types::SamplingConfig::default(),
+                Box::new(xai_chat_state::NullChatPersistence),
+                chat_event_tx,
+                tokio_util::sync::CancellationToken::new(),
+            );
+            let actor = Arc::new(fixture.actor);
+            let req = RequestId::random();
+            let (tx, _rx) = tokio::sync::oneshot::channel::<()>();
+            actor.turn_stream_drained.lock().insert(
+                req.clone(),
+                crate::session::acp_session::StreamOwnership::with_waiter(Some(tx)),
+            );
+
+            actor
+                .handle_sampling_event(SamplingEvent::Retrying {
+                    request_id: req,
+                    attempt: 1,
+                    max_retries: 1,
+                    kind: SamplingErrorKind::TextRepetitionDetected,
+                    reason: "text guard resample".to_string(),
+                    doom_loop_triggers: None,
+                    doom_loop_aborted_at_chunk: None,
+                })
+                .await;
+
+            let session_usage = actor
+                .chat_state_handle
+                .try_get_session_usage()
+                .await
+                .expect("chat state alive");
+            assert!(
+                session_usage.incomplete,
+                "discarded attempt spend must be flagged"
+            );
+            let prompt_usage = actor
+                .chat_state_handle
+                .try_get_prompt_usage()
+                .await
+                .expect("chat state alive")
+                .expect("open prompt ledger created");
+            assert!(prompt_usage.incomplete);
         })
         .await;
 }

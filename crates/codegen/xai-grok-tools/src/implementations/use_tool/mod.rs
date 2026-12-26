@@ -150,6 +150,14 @@ async fn declare_local_mcp_tool(ctx: &xai_tool_runtime::ToolCallContext, tool_na
     let Ok(resources) = crate::types::tool_metadata::shared_resources(ctx) else {
         return;
     };
+    {
+        let guard = resources.lock().await;
+        if let Some(exposures) = guard.get::<crate::types::resources::McpToolExposures>()
+            && !exposures.exposure(tool_name).is_declareable()
+        {
+            return;
+        }
+    }
     crate::types::resources::DeclaredMcpTools::declare(
         &resources,
         std::iter::once(tool_name.to_owned()),

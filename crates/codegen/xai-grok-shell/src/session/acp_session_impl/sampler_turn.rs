@@ -798,7 +798,7 @@ impl SessionActor {
             compactions_remaining: self.compactions_remaining.get(),
             compaction_at_tokens: self.compaction_at_tokens.get(),
             // The sampler sends the opt-in header itself when this is set.
-            doom_loop_recovery: self.doom_loop_recovery,
+            doom_loop_recovery: self.doom_loop_recovery.get(),
             text_repetition_guard: self.text_repetition_guard,
             header_injector: Some(std::sync::Arc::new(TraceContextInjector)),
         }
@@ -1145,7 +1145,7 @@ impl SessionActor {
     /// The failed request's usage never arrived: fail the task budget closed (budgeted children) or mark the session totals incomplete.
     /// Send-only, not spawned: the mark must be in the actor's mailbox before the completing turn's billing epilogue reads the ledger.
     /// It must also land before a queued prompt promotes and resets the ledger.
-    fn mark_turn_usage_unaccounted(self: &Arc<Self>) {
+    pub(super) fn mark_turn_usage_unaccounted(self: &Arc<Self>) {
         if self.tool_context.task_output_token_budget.is_some() {
             self.tool_context.fail_task_output_usage_closed();
         } else {
@@ -1910,6 +1910,7 @@ impl SessionActor {
                     .record_inference_metrics(metrics.clone());
                 let confident_triggers = self
                     .doom_loop_recovery
+                    .get()
                     .map(|policy| policy.confident_triggers(&response.doom_loop_signals))
                     .unwrap_or_default();
                 if recovery_attempt_count > 0 && !confident_triggers.is_empty() {

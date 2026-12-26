@@ -527,6 +527,48 @@ class Program {
     Assert-True ($env:Path -ceq $processPathBefore) '进程 Path 未变'
     Assert-True ([IO.File]::ReadAllText((Join-Path $shared 'auth.json')) -ceq 'preserve-auth') '共享登录未变'
     Assert-True ([IO.File]::ReadAllText((Join-Path $shared 'config.toml')) -ceq 'preserve-config') '共享配置未变'
+
+    # Portable backup cleanup must recover from partial deletion of launcher files,
+    # ownership marker, manifest, or previous_portable_backup field, while still
+    # refusing to delete personal files.
+    $portableRoot = Join-Path $testRoot 'portable-remnant'
+    $null = [IO.Directory]::CreateDirectory($portableRoot)
+    $mkPortableBackup = {
+        param([string]$Suffix)
+        $dir = Join-Path $testRoot "portable-remnant.previous.20261223-122312-$Suffix"
+        $appDir = Join-Path $dir 'app'
+        $null = [IO.Directory]::CreateDirectory($appDir)
+        [IO.File]::WriteAllText((Join-Path $dir '启动.cmd'), '@echo off', $utf8)
+        [IO.File]::WriteAllText((Join-Path $appDir 'grok-zh.exe'), 'exe', $utf8)
+        [IO.File]::WriteAllText((Join-Path $appDir 'rg.exe'), 'rg', $utf8)
+        return $dir
+    }
+
+    $partialA = & $mkPortableBackup 'aaaaaaa1'
+    $appA = Join-Path $partialA 'app'
+    # Valid marker without previous_portable_backup, manifest missing, 使用说明.md missing, read-only known file.
+    # Marker install_dir records the active install's app path before the directory was renamed to .previous.
+    $markerObj = [pscustomobject]@{
+        product = 'grok-build-zh'; portable_layout = 1
+        portable_root = $portableRoot; install_dir = (Join-Path $portableRoot 'app')
+    }
+    [IO.File]::WriteAllText((Join-Path $appA '.grok-zh-install.json'), ($markerObj | ConvertTo-Json), $utf8)
+    [IO.File]::WriteAllText((Join-Path $appA 'BUILD-INFO.txt'), 'info', $utf8)
+    (Get-Item -LiteralPath (Join-Path $appA 'BUILD-INFO.txt')).Attributes = [IO.FileAttributes]::ReadOnly
+    $pendingA = Remove-OnlinePreviousPortable -Backup $partialA -Root $portableRoot
+    Assert-True ($null -eq $pendingA -and !(Test-Path -LiteralPath $partialA)) '便携备份缺清单/子字段且缺顶层说明文件时未清理'
+
+    $partialB = & $mkPortableBackup 'bbbbbbb2'
+    $appB = Join-Path $partialB 'app'
+    # No marker, no manifest: pure program remnant cleans; personal file keeps it.
+    $pendingB = Remove-OnlinePreviousPortable -Backup $partialB -Root $portableRoot
+    Assert-True ($null -eq $pendingB -and !(Test-Path -LiteralPath $partialB)) '便携备份完全缺标记与清单时纯程序残骸未清理'
+
+    $partialC = & $mkPortableBackup 'ccccccc3'
+    Set-Content -LiteralPath (Join-Path $partialC 'app\个人资料.txt') -Value 'keep' -Encoding UTF8
+    $pendingC = Remove-OnlinePreviousPortable -Backup $partialC -Root $portableRoot
+    Assert-True ($pendingC -eq $partialC -and (Test-Path -LiteralPath (Join-Path $partialC 'app\个人资料.txt'))) '便携残缺清理误删未知个人文件'
+
     Write-Host "在线安装器测试通过：$script:Checks 项断言（PowerShell $($PSVersionTable.PSVersion)）。" -ForegroundColor Green
 } finally {
     Set-Item Function:New-OnlineHttpClient -Value $originalClientFactory

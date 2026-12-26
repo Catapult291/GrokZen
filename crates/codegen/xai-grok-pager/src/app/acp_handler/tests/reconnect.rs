@@ -1189,3 +1189,18 @@
             "compaction completion must reset the high-water"
         );
     }
+
+    #[test]
+    fn context_total_follows_shrunk_window_even_when_used_dips() {
+        let mut app = make_app_with_agent("sess-ctx-shrink");
+        let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+        agent.apply_full_context_info(
+            xai_grok_shell::session::ContextInfo::from_notification(150_000, 1_000_000),
+        );
+        agent.apply_full_context_info(
+            xai_grok_shell::session::ContextInfo::from_notification(140_000, 200_000),
+        );
+        let state = agent.context_state.as_ref().unwrap();
+        assert_eq!(state.used, 150_000, "used keeps the high-water value");
+        assert_eq!(state.total, 200_000, "total follows the new smaller window");
+    }

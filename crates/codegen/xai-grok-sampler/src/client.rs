@@ -215,9 +215,9 @@ fn backfill_response_object(map: &mut serde_json::Map<String, serde_json::Value>
     fill_string(map, "model");
     fill_if_absent(map, "object", serde_json::json!("response"));
     fill_array(map, "output");
-    let default_status = if map.contains_key("incomplete_details") {
+    let default_status = if map.get("incomplete_details").is_some_and(|v| !v.is_null()) {
         "incomplete"
-    } else if map.contains_key("error") {
+    } else if map.get("error").is_some_and(|v| !v.is_null()) {
         "failed"
     } else {
         "completed"
@@ -699,6 +699,8 @@ fn backfill_missing_responses_fields(value: &mut serde_json::Value) {
             }
             for (key, child) in map.iter_mut() {
                 match key.as_str() {
+                    // Free-form string map: keys like "response"/"type" are user data, not Responses structs.
+                    "metadata" => {}
                     "usage" => {
                         backfill_usage_object(child);
                         backfill_missing_responses_fields(child);
@@ -716,8 +718,8 @@ fn backfill_missing_responses_fields(value: &mut serde_json::Value) {
                         }
                         backfill_missing_responses_fields(child);
                     }
-                    "response" => {
-                        if !matches!(child, serde_json::Value::Object(_)) {
+                    "response" if child.is_object() || child.is_null() => {
+                        if child.is_null() {
                             *child = serde_json::Value::Object(serde_json::Map::new());
                         }
                         if let Some(response) = child.as_object_mut() {
@@ -4038,6 +4040,65 @@ mod tests {
         };
         assert!(text.annotations.is_empty());
         assert_eq!(text.text, "hello");
+    }
+
+    #[test]
+    fn deserialize_response_object_null_incomplete_details_defaults_completed() {
+        for status_field in ["", r#""status": null,"#] {
+            let body = format!(
+                r#"{{
+                "object": "response",
+                "id": "resp_null",
+                "created_at": 1797958649,
+                "model": "third-party/model",
+                {status_field}
+                "incomplete_details": null,
+                "error": null,
+                "output": [{{
+                    "id": "item_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{{ "type": "output_text", "text": "ok" }}],
+                    "status": "completed"
+                }}]
+            }}"#
+            );
+            let response = deserialize_response_object(body.as_bytes()).expect("parse");
+            assert_eq!(
+                serde_json::to_value(&response.status).unwrap(),
+                serde_json::json!("completed"),
+                "null/absent status with null incomplete_details must complete"
+            );
+        }
+    }
+
+    #[test]
+    fn backfill_does_not_rewrite_metadata_values() {
+        let body = br#"{
+            "object": "response",
+            "id": "resp_meta",
+            "created_at": 1797958649,
+            "model": "third-party/model",
+            "metadata": { "response": "keep-me", "type": "function_call" },
+            "output": [{
+                "id": "item_1",
+                "type": "message",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "ok" }],
+                "status": "completed"
+            }]
+        }"#;
+        let response = deserialize_response_object(body).expect("parse");
+        let metadata = response.metadata.expect("metadata");
+        assert_eq!(
+            metadata.get("response").map(String::as_str),
+            Some("keep-me")
+        );
+        assert_eq!(
+            metadata.get("type").map(String::as_str),
+            Some("function_call")
+        );
+        assert_eq!(metadata.len(), 2, "metadata keys must not be backfilled");
     }
 
     /// A single sanitize pass covers multiple missing fields across the event:

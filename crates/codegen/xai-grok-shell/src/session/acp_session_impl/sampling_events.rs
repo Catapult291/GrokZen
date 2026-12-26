@@ -351,7 +351,7 @@ impl SessionActor {
                 // Telemetry: a completed response still carrying confident doom-loop signals after a resample counts as accepted after budget
                 // With no prior resample (attempts 0, the observe-only `max_retries = 0` policy) nothing was discarded
                 // The signals then only warn: no counter, no analytics event, no capture stamp
-                if request_updates_turn && let Some(policy) = self.doom_loop_recovery {
+                if request_updates_turn && let Some(policy) = self.doom_loop_recovery.get() {
                     let triggers = policy.confident_triggers(&response.doom_loop_signals);
                     if !triggers.is_empty() {
                         let (attempts, should_count, should_stamp) = {
@@ -432,6 +432,16 @@ impl SessionActor {
             } => {
                 if !self.turn_stream_drained.lock().contains_key(&request_id) {
                     return;
+                }
+                // A guard-triggered resample discards an attempt that already consumed upstream
+                // tokens; the retried success only reports the final stream's usage.
+                if matches!(
+                    kind,
+                    xai_grok_sampler::SamplingErrorKind::TextRepetitionDetected
+                        | xai_grok_sampler::SamplingErrorKind::ReasoningRepetitionDetected
+                        | xai_grok_sampler::SamplingErrorKind::DoomLoopDetected
+                ) {
+                    self.mark_turn_usage_unaccounted();
                 }
                 if kind == xai_grok_sampler::SamplingErrorKind::DoomLoopDetected {
                     let triggers = doom_loop_triggers.unwrap_or_default();

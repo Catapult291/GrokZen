@@ -8,6 +8,7 @@ impl SessionActor {
     ) -> Result<acp::ModelId, acp::Error> {
         let crate::session::SessionModelSwitch {
             mut sampling_config,
+            doom_loop_recovery,
             use_concise,
             is_family_switch,
             apply_prompt_override,
@@ -67,6 +68,7 @@ impl SessionActor {
             .set(sampling_config.compactions_remaining);
         self.compaction_at_tokens
             .set(sampling_config.compaction_at_tokens);
+        self.doom_loop_recovery.set(doom_loop_recovery);
         xai_grok_telemetry::unified_log::info(
             "backend_search: model switch",
             Some(self.session_info.id.0.as_ref()),

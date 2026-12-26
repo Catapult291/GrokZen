@@ -197,14 +197,24 @@ impl ToolBridge {
         def.function.description = Some(render_namespace_listing(&base, &catalog, budget_bytes));
     }
 
-    /// Clone the session-scoped `DeclaredMcpTools` resource, if present.
+    /// Clone the session-scoped `DeclaredMcpTools` resource, if present, filtering out
+    /// tools that the current exposure policy no longer allows to be declared.
     async fn declared_mcp_tools(&self) -> Option<std::collections::HashSet<String>> {
-        self.registry
-            .resources
-            .lock()
-            .await
-            .get::<crate::types::resources::DeclaredMcpTools>()
-            .map(|d| d.0.clone())
+        let resources = self.registry.resources.lock().await;
+        let declared = resources.get::<crate::types::resources::DeclaredMcpTools>()?;
+        let exposures = resources.get::<crate::types::resources::McpToolExposures>();
+        Some(
+            declared
+                .0
+                .iter()
+                .filter(|name| {
+                    exposures
+                        .map(|m| m.exposure(name).is_declareable())
+                        .unwrap_or(true)
+                })
+                .cloned()
+                .collect(),
+        )
     }
 
     /// Render a prompt template through [`TemplateRenderer`] with extra agent-specific context fields. The template can use
@@ -880,6 +890,31 @@ mod tests {
                 Some(serde_json::json!({"type": "object", "properties": {}})),
             )
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn declared_mcp_tools_filters_non_declareable_exposures() {
+        let bridge = ToolBridge::for_test();
+        {
+            let mut resources = bridge.registry.resources.lock().await;
+            resources.insert(crate::types::resources::DeclaredMcpTools(
+                ["direct__a", "codemode__b"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            ));
+            resources.insert(crate::types::resources::McpToolExposures(
+                [(
+                    "codemode__b".to_owned(),
+                    xai_grok_config::McpToolExposure::CodemodeOnly,
+                )]
+                .into_iter()
+                .collect(),
+            ));
+        }
+        let filtered = bridge.declared_mcp_tools().await.unwrap();
+        assert!(filtered.contains("direct__a"));
+        assert!(!filtered.contains("codemode__b"));
     }
 
     #[test]

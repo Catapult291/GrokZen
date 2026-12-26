@@ -656,23 +656,36 @@ function Remove-OnlinePreviousPortable {
             (Split-Path -Leaf $resolved) -notmatch ('^' + [regex]::Escape($leaf) + '\.previous\.\d{8}-\d{6}-[a-f0-9]{8}$')) { return $Backup }
         Assert-OnlinePathChain $resolved
         $children = @(Get-ChildItem -LiteralPath $resolved -Force)
-        if ($children.Count -ne 3 -or @($children | Where-Object { $_.Name -cnotin @('启动.cmd', '使用说明.md', 'app') }).Count -gt 0) { return $Backup }
-        if (!(Test-Path -LiteralPath (Join-Path $resolved '启动.cmd') -PathType Leaf) -or
-            !(Test-Path -LiteralPath (Join-Path $resolved '使用说明.md') -PathType Leaf) -or
-            !(Test-Path -LiteralPath (Join-Path $resolved 'app') -PathType Container)) { return $Backup }
+        $topLevelNames = @('启动.cmd', '使用说明.md', 'app')
+        if ($children.Count -gt $topLevelNames.Count -or
+            @($children | Where-Object { $_.Name -cnotin $topLevelNames }).Count -gt 0) { return $Backup }
+        foreach ($child in $children) {
+            if ($child.Name -ceq 'app') {
+                if (!$child.PSIsContainer) { return $Backup }
+            } elseif ($child.PSIsContainer) { return $Backup }
+        }
         $app = Join-Path $resolved 'app'
         $markerPath = Join-Path $app '.grok-zh-install.json'
         Assert-OnlinePathChain $markerPath
-        $oldMarker = [IO.File]::ReadAllText($markerPath) | ConvertFrom-Json
-        if ((Get-OnlineProperty $oldMarker 'product') -cne 'grok-build-zh' -or
-            (Get-OnlineProperty $oldMarker 'portable_layout') -ne 1 -or
-            (Get-OnlineProperty $oldMarker 'portable_root') -ine $current -or
-            (Get-OnlineProperty $oldMarker 'install_dir') -ine (Join-Path $current 'app')) { return $Backup }
-        $known = @('.grok-zh-install.json', '.grok-zh-update-result.json', 'grok-zh.exe.update.lock', 'SHA256SUMS.txt', 'grok.cmd', 'agent.cmd', 'BUILD-INFO.txt', 'LICENSE-grok-build.txt',
+        $oldMarker = $null
+        if (Test-Path -LiteralPath $markerPath -PathType Leaf) {
+            $oldMarker = [IO.File]::ReadAllText($markerPath) | ConvertFrom-Json
+            if ((Get-OnlineProperty $oldMarker 'product') -cne 'grok-build-zh' -or
+                (Get-OnlineProperty $oldMarker 'portable_layout') -ne 1 -or
+                (Get-OnlineProperty $oldMarker 'portable_root') -ine $current -or
+                (Get-OnlineProperty $oldMarker 'install_dir') -ine (Join-Path $current 'app')) { return $Backup }
+        }
+        # A partial cleanup may already have removed launcher files, the marker
+        # and/or the manifest; strict top-level names, the allowlist and the
+        # unknown-file guard still protect personal data.
+        $known = @('grok-zh.exe', 'rg.exe', 'agent-zh.cmd', '.grok-zh-install.json', '.grok-zh-update-result.json', 'grok-zh.exe.update.lock', 'SHA256SUMS.txt', 'grok.cmd', 'agent.cmd', 'BUILD-INFO.txt', 'LICENSE-grok-build.txt',
             'licenses\ripgrep\COPYING', 'licenses\ripgrep\LICENSE-MIT', 'licenses\ripgrep\UNLICENSE',
             'licenses\project\THIRD-PARTY-NOTICES', 'licenses\project\THIRD_PARTY_NOTICES.md', 'licenses\project\NOTICE')
-        foreach ($line in Get-Content -LiteralPath (Join-Path $app 'SHA256SUMS.txt') -Encoding UTF8) {
-            if ($line -match '^[a-fA-F0-9]{64}  (.+)$') { $known += $matches[1].Replace('/', '\') }
+        $manifestPath = Join-Path $app 'SHA256SUMS.txt'
+        if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+            foreach ($line in Get-Content -LiteralPath $manifestPath -Encoding UTF8) {
+                if ($line -match '^[a-fA-F0-9]{64}  (.+)$') { $known += $matches[1].Replace('/', '\') }
+            }
         }
         foreach ($item in Get-ChildItem -LiteralPath $resolved -Recurse -Force) {
             if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $Backup }
@@ -684,11 +697,16 @@ function Remove-OnlinePreviousPortable {
                 if ($relative -notin $known -and
                     $relative -cnotmatch '^grok-zh\.exe\.(?:old(?:\.[0-9]+-[0-9]+\.old)?|[0-9]+-[0-9]+\.(?:download\.zip|candidate\.exe))$') { return $Backup }
             }
-            # Running EXE images allow read-only opens; ReadWrite blocks them.
-            $handle = [IO.File]::Open($item.FullName, 'Open', 'ReadWrite', 'None')
+            # Running EXE images allow read-only opens; ReadWrite catches them and
+            # exclusive locks on non-EXE files. ReadOnly-attribute files only need
+            # a Read open to verify they are not locked.
+            $access = if (($item.Attributes -band [IO.FileAttributes]::ReadOnly) -ne 0) { [IO.FileAccess]::Read } else { [IO.FileAccess]::ReadWrite }
+            $handle = [IO.File]::Open($item.FullName, 'Open', $access, [IO.FileShare]::None)
             $handle.Dispose()
         }
-        $older = Get-OnlineProperty $oldMarker 'previous_portable_backup'
+        $older = if ($null -ne $oldMarker -and $null -ne $oldMarker.PSObject.Properties['previous_portable_backup']) {
+            $oldMarker.previous_portable_backup
+        } else { $null }
         $pendingOlder = if ($older) { Remove-OnlinePreviousPortable -Backup $older -Root $current -Depth ($Depth + 1) } else { $null }
         Remove-OnlineOwnedTree -Path $resolved -Parent $parent -Prefix "$leaf.previous."
         return $pendingOlder

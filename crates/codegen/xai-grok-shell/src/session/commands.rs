@@ -356,6 +356,8 @@ impl From<SkillUpdateKind> for AdvertiseTrigger {
 }
 pub struct SessionModelSwitch {
     pub sampling_config: xai_grok_sampler::SamplerConfig,
+    /// Server-side doom-loop policy re-resolved against the target model's `base_url`.
+    pub doom_loop_recovery: Option<xai_grok_sampling_types::DoomLoopRecoveryPolicy>,
     pub use_concise: bool,
     /// The two models declare differing `model_family`s, so a lossy compaction runs at switch end.
     pub is_family_switch: bool,

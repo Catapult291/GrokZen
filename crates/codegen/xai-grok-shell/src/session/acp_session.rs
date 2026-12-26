@@ -816,9 +816,10 @@ pub(crate) struct SessionActor {
         std::cell::Cell<Option<xai_grok_sampling_types::CompactionsRemaining>>,
     pub(crate) compaction_at_tokens:
         std::cell::Cell<Option<xai_grok_sampling_types::CompactionAtTokens>>,
-    /// Server-side doom-loop check policy, resolved once at spawn by `Config::resolve_doom_loop_recovery`; `None` means disabled.
+    /// Server-side doom-loop check policy, resolved at spawn and re-resolved on model switch by `Config::resolve_doom_loop_recovery`; `None` means disabled.
     /// `reconstruct_full_config` threads it into the sampler config, and the sampler itself sends the matching `x-grok-doom-loop-check` header.
-    pub(crate) doom_loop_recovery: Option<xai_grok_sampling_types::DoomLoopRecoveryPolicy>,
+    pub(crate) doom_loop_recovery:
+        std::cell::Cell<Option<xai_grok_sampling_types::DoomLoopRecoveryPolicy>>,
     /// Client-side text-repetition guard policy, resolved once at spawn by
     /// `Config::resolve_text_repetition_guard`; `None` means disabled. Threaded into the sampler
     /// config each turn; a trip fails the attempt with kind `TextRepetitionDetected` and triggers

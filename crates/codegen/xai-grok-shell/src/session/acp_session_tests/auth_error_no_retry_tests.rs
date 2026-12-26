@@ -1657,6 +1657,7 @@ fn config_only_model_switch(
 ) -> crate::session::SessionModelSwitch {
     crate::session::SessionModelSwitch {
         sampling_config,
+        doom_loop_recovery: None,
         use_concise: false,
         is_family_switch: false,
         apply_prompt_override: false,

@@ -17,6 +17,66 @@ fn head_text(conv: &[ConversationItem]) -> String {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn model_switch_updates_doom_loop_recovery_policy() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (actor, _gateway_rx) = build_actor().await;
+            let policy = xai_grok_sampling_types::DoomLoopRecoveryPolicy {
+                max_threshold: 8,
+                max_retries: 1,
+                ..Default::default()
+            };
+            actor.doom_loop_recovery.set(Some(policy));
+
+            actor
+                .handle_set_session_model(crate::session::SessionModelSwitch {
+                    sampling_config: xai_grok_sampler::SamplerConfig {
+                        model: "third-party-model".to_owned(),
+                        base_url: "https://third-party.example/v1".to_owned(),
+                        ..xai_grok_sampler::SamplerConfig::default()
+                    },
+                    doom_loop_recovery: None,
+                    use_concise: false,
+                    is_family_switch: false,
+                    apply_prompt_override: false,
+                    skip_prompt_rewrite: true,
+                    auto_compact_threshold_percent: 85,
+                    system_prompt_label: SWITCH_TARGET_LABEL.to_owned(),
+                    context_window_selection: SwitchContextWindow::Set(None),
+                    supported_context_windows: Vec::new(),
+                })
+                .await
+                .expect("switch to third-party model succeeds");
+            assert!(
+                actor.doom_loop_recovery.get().is_none(),
+                "third-party switch without explicit opt-in must disable doom header"
+            );
+
+            actor
+                .handle_set_session_model(crate::session::SessionModelSwitch {
+                    sampling_config: xai_grok_sampler::SamplerConfig {
+                        model: "official-model".to_owned(),
+                        base_url: "https://api.x.ai/v1".to_owned(),
+                        ..xai_grok_sampler::SamplerConfig::default()
+                    },
+                    doom_loop_recovery: Some(policy),
+                    use_concise: false,
+                    is_family_switch: false,
+                    apply_prompt_override: false,
+                    skip_prompt_rewrite: true,
+                    auto_compact_threshold_percent: 85,
+                    system_prompt_label: SWITCH_TARGET_LABEL.to_owned(),
+                    context_window_selection: SwitchContextWindow::Set(None),
+                    supported_context_windows: Vec::new(),
+                })
+                .await
+                .expect("switch back to official model succeeds");
+            assert_eq!(actor.doom_loop_recovery.get(), Some(policy));
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn model_switch_relabels_live_agent_and_system_head() {
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -33,6 +93,7 @@ async fn model_switch_relabels_live_agent_and_system_head() {
                         context_window: 256_000,
                         ..xai_grok_sampler::SamplerConfig::default()
                     },
+                    doom_loop_recovery: None,
                     use_concise: false,
                     is_family_switch: false,
                     apply_prompt_override: true,
