@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "tag": "release-v1.0.36",
+  "prerelease": false,
+  "previous_tag": "release-v1.0.35",
+  "community": [
+    {
+      "text": "修复 Windows 运行中更新时旧备份清理自锁与文件占用预检遗漏的问题。",
+      "commits": [
+        "e25b27af5d9e7a81ed44d726964c1fb1a4bba91f"
+      ]
+    },
+    {
+      "text": "收紧 MCP 工具声明过滤，并修复 Responses 空值与元数据回填异常。",
+      "commits": [
+        "e25b27af5d9e7a81ed44d726964c1fb1a4bba91f"
+      ]
+    },
+    {
+      "text": "补齐护栏静默重试的用量统计，切换模型时同步刷新防循环恢复状态，并稳定上下文用量分母显示。",
+      "commits": [
+        "e25b27af5d9e7a81ed44d726964c1fb1a4bba91f"
+      ]
+    }
+  ],
+  "upstream": []
+}
