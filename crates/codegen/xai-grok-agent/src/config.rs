@@ -163,8 +163,6 @@ fn imagine_tool_configs() -> Vec<ToolConfig> {
 pub fn workspace_grok_build_toolset() -> ToolServerConfig {
     let mut tools = default_grok_build_toolset().tools;
     tools.push((&opencode::OpenCodeWriteTool).into());
-    tools.push((&grok_build::EnterPlanModeTool).into());
-    tools.push((&grok_build::ExitPlanModeTool).into());
     tools.push((&grok_build::AskUserQuestionTool).into());
     tools.extend(imagine_tool_configs());
     tools.push((&grok_build::WebFetchTool).into());
@@ -463,9 +461,6 @@ fn grok_build_plan_toolset() -> ToolServerConfig {
             (&codemode::Codemode).into(),
             (&grok_build::UpdateGoalTool).into(),
             (&grok_build::WorkflowTool).into(),
-            // Plan mode tools
-            (&grok_build::EnterPlanModeTool).into(),
-            (&grok_build::ExitPlanModeTool).into(),
             (&grok_build::AskUserQuestionTool).into(),
         ],
         behavior_preset: None,
@@ -492,8 +487,6 @@ fn orchestrator_toolset() -> ToolServerConfig {
             (&codemode::Codemode).into(),
             // Planning and user interaction
             (&grok_build::TodoWriteTool).into(),
-            (&grok_build::EnterPlanModeTool).into(),
-            (&grok_build::ExitPlanModeTool).into(),
             (&grok_build::AskUserQuestionTool).into(),
             (&grok_build::UpdateGoalTool).into(),
             (&grok_build::WorkflowTool).into(),
@@ -549,9 +542,6 @@ fn grok_build_plan_no_subagents_toolset() -> ToolServerConfig {
             (&codemode::Codemode).into(),
             (&grok_build::UpdateGoalTool).into(),
             (&grok_build::WorkflowTool).into(),
-            // Plan mode tools
-            (&grok_build::EnterPlanModeTool).into(),
-            (&grok_build::ExitPlanModeTool).into(),
             (&grok_build::AskUserQuestionTool).into(),
         ],
         behavior_preset: None,
@@ -2024,14 +2014,18 @@ mod tests {
         let full = workspace_grok_build_toolset();
         let full_ids: std::collections::HashSet<&str> =
             full.tools.iter().map(|t| t.id.as_str()).collect();
-        for present in [
-            ToolConfig::from(&grok_build::LspTool).id,
+        let lsp_id = ToolConfig::from(&grok_build::LspTool).id;
+        assert!(
+            full_ids.contains(lsp_id.as_str()),
+            "workspace_grok_build_toolset must ship `{lsp_id}`"
+        );
+        for excluded in [
             ToolConfig::from(&grok_build::EnterPlanModeTool).id,
             ToolConfig::from(&grok_build::ExitPlanModeTool).id,
         ] {
             assert!(
-                full_ids.contains(present.as_str()),
-                "workspace_grok_build_toolset must ship `{present}`"
+                !full_ids.contains(excluded.as_str()),
+                "workspace_grok_build_toolset must not ship `{excluded}`"
             );
         }
     }

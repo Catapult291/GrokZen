@@ -105,8 +105,6 @@ fn daemon_tool_table() -> Vec<(&'static str, Value, Class)> {
             json!({"source": {"type": "name", "name": "review"}}),
             Class::Tool,
         ),
-        ("enter_plan_mode", json!({}), Class::Read),
-        ("exit_plan_mode", json!({}), Class::Read),
         ("ask_user_question", json!({"questions": []}), Class::Read),
         ("web_search", json!({"query": "rust"}), Class::WebSearch),
         (

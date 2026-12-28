@@ -99,25 +99,15 @@ pub struct AgentBuilder {
     /// Startup folder-trust verdict; hosts without this gate must opt in explicitly.
     project_trusted: bool,
 }
-fn ensure_plan_mode_tools(tool_config: &mut xai_grok_tools::registry::types::ToolServerConfig) {
+fn ensure_ask_user_question_tool(
+    tool_config: &mut xai_grok_tools::registry::types::ToolServerConfig,
+) {
     use xai_grok_tools::implementations::grok_build;
-    let existing: std::collections::HashSet<&str> =
-        tool_config.tools.iter().map(|tc| tc.id.as_str()).collect();
-    let missing_enter = !existing.contains("GrokBuild:enter_plan_mode");
-    let missing_exit = !existing.contains("GrokBuild:exit_plan_mode");
-    let missing_ask = !existing.contains("GrokBuild:ask_user_question");
-    drop(existing);
-    if missing_enter {
-        tool_config
-            .tools
-            .push((&grok_build::EnterPlanModeTool).into());
-    }
-    if missing_exit {
-        tool_config
-            .tools
-            .push((&grok_build::ExitPlanModeTool).into());
-    }
-    if missing_ask {
+    if !tool_config
+        .tools
+        .iter()
+        .any(|tc| tc.id == "GrokBuild:ask_user_question")
+    {
         tool_config
             .tools
             .push((&grok_build::AskUserQuestionTool).into());
@@ -669,7 +659,7 @@ impl AgentBuilder {
         self.task_model_selection = selection;
         self
     }
-    /// Subagents never receive the tool; when disabled it is stripped after the `ensure_plan_mode_tools` injection.
+    /// Subagents never receive the tool; when disabled it is stripped after the `ensure_ask_user_question_tool` injection.
     /// Gated by the shell-resolved feature (remote/config/env kill-switch) and the pager's `--no-ask-user`.
     pub fn with_ask_user_question_enabled(mut self, enabled: bool) -> Self {
         self.ask_user_question_enabled = enabled;
@@ -905,7 +895,7 @@ impl AgentBuilder {
                     .push((&xai_grok_tools::implementations::opencode::OpenCodeWriteTool).into());
             }
             if self.prompt_audience == PromptAudience::Primary {
-                ensure_plan_mode_tools(&mut tool_config);
+                ensure_ask_user_question_tool(&mut tool_config);
             }
         }
         let active_agent_message = xai_grok_tools::registry::types::ToolConfig::for_tool::<
@@ -2007,12 +1997,12 @@ mod tests {
                 "[{label}] rendered descriptions must not leak template markers"
             );
             assert!(
-                names.contains(&"enter_plan_mode"),
-                "[{label}] enter_plan_mode must always be present (TUI plan-mode keybind needs it); got tools: {names:?}"
+                !names.contains(&"enter_plan_mode"),
+                "[{label}] enter_plan_mode is removed and must not be advertised; got tools: {names:?}"
             );
             assert!(
-                names.contains(&"exit_plan_mode"),
-                "[{label}] exit_plan_mode must always be present (TUI plan-mode keybind needs it); got tools: {names:?}"
+                !names.contains(&"exit_plan_mode"),
+                "[{label}] exit_plan_mode is removed and must not be advertised; got tools: {names:?}"
             );
             assert!(
                 names.contains(&"write"),
@@ -2270,12 +2260,8 @@ mod tests {
             "child must lose workflow: lost={lost:?}"
         );
         assert!(
-            lost.iter().all(|name| {
-                matches!(
-                    name.as_str(),
-                    "workflow" | "ask_user_question" | "enter_plan_mode" | "exit_plan_mode"
-                )
-            }),
+            lost.iter()
+                .all(|name| matches!(name.as_str(), "workflow" | "ask_user_question")),
             "child strip must not drop unrelated tools: lost={lost:?}"
         );
         for name in &child {
