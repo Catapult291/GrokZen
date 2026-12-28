@@ -2574,11 +2574,7 @@ mod tests {
             !disabled_names.iter().any(|name| name == "spawn_subagent"),
             "disabling every builtin with no custom fallback hides task: {disabled_names:?}"
         );
-        for kept in [
-            "run_terminal_command",
-            "get_command_or_subagent_output",
-            "scheduler_create",
-        ] {
+        for kept in ["run_terminal_command", "get_command_or_subagent_output"] {
             assert!(
                 disabled_names.iter().any(|name| name == kept),
                 "hiding task must keep {kept}: {disabled_names:?}"

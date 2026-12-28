@@ -41,7 +41,7 @@ fn class(access: &AccessKind) -> Class {
 /// its row. Reads run unasked; everything else prompts, and only `Write`, `Execute`, `Mcp`, and
 /// `WebFetch` have a grant scope an "always" answer can land in.
 fn daemon_tool_table() -> Vec<(&'static str, Value, Class)> {
-    let mut rows = vec![
+    let rows = vec![
         (
             "run_terminal_command",
             json!({"command": "cargo build", "description": "build"}),
@@ -96,13 +96,6 @@ fn daemon_tool_table() -> Vec<(&'static str, Value, Class)> {
             json!({"prompt": "p", "description": "d", "subagent_type": "general-purpose"}),
             Class::Tool,
         ),
-        (
-            "scheduler_create",
-            json!({"interval": "5m", "prompt": "p"}),
-            Class::Tool,
-        ),
-        ("scheduler_delete", json!({"id": "s1"}), Class::Tool),
-        ("scheduler_list", json!({}), Class::Read),
         ("search_tool", json!({"query": "issues"}), Class::Read),
         (
             "use_tool",
@@ -684,8 +677,8 @@ async fn with_the_gate_off_a_run_requested_in_the_background_keeps_its_path() {
         .run_until(tokio::time::sleep(std::time::Duration::from_millis(200)))
         .await
 }
-/// "Allow all edits for this session" is a grant on file edits and nothing else: a scheduler
-/// creation is a `Tool`, which no grant scope covers, so it prompts again.
+/// "Allow all edits for this session" is a grant on file edits and nothing else: codemode
+/// execution is a `Tool`, which no grant scope covers, so it prompts again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_edit_session_grant_does_not_pre_decide_a_tool() {
     let local = tokio::task::LocalSet::new();
@@ -694,7 +687,7 @@ async fn an_edit_session_grant_does_not_pre_decide_a_tool() {
             let handle = make_handle();
             let session = daemon_session(&handle).await;
             let edit = json!({"file_path": "/tmp/a", "old_string": "a", "new_string": "b"});
-            let scheduler = json!({"interval": "5m", "prompt": "p"});
+            let other_tool = json!({"code": "return 1"});
             let allow_edits = StubTransport::new(json!({"outcome": "always_approve"}));
             settle_at_cwd(&session, "search_replace", "c1", &edit, Some(&allow_edits))
                 .await
@@ -704,26 +697,26 @@ async fn an_edit_session_grant_does_not_pre_decide_a_tool() {
                 .await
                 .expect("the next edit rides the session grant");
             assert_eq!(1, allow_edits.prompts(), "no second edit prompt");
-            let scheduler_prompt = StubTransport::new(json!({"outcome": "approve"}));
+            let tool_prompt = StubTransport::new(json!({"outcome": "approve"}));
             settle_at_cwd(
                 &session,
-                "scheduler_create",
+                "codemode",
                 "c3",
-                &scheduler,
-                Some(&scheduler_prompt),
+                &other_tool,
+                Some(&tool_prompt),
             )
             .await
             .expect("approved once");
             assert_eq!(
-                Some(&json!("Run scheduler_create")),
-                scheduler_prompt
+                Some(&json!("Run codemode")),
+                tool_prompt
                     .seen
                     .lock()
                     .first()
                     .map(|payload| &payload["description"]),
                 "the card names the tool, not an edit"
             );
-            let err = settle_at_cwd(&session, "scheduler_create", "c4", &scheduler, None)
+            let err = settle_at_cwd(&session, "codemode", "c4", &other_tool, None)
                 .await
                 .expect_err("a tool prompts every time; nothing recorded the approval");
             assert_eq!(ToolErrorKind::PermissionDenied, err.kind);
