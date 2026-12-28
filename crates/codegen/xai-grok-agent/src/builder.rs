@@ -1955,11 +1955,6 @@ mod tests {
             let agent = build_pager_agent(profile(), *subagents, *ask_user).await;
             let defs = agent.tool_definitions().await;
             let names: Vec<&str> = defs.iter().map(|d| d.function.name.as_str()).collect();
-            let builtin_defs = agent.tool_definitions_builtins_only().await;
-            let builtin_names: Vec<&str> = builtin_defs
-                .iter()
-                .map(|definition| definition.function.name.as_str())
-                .collect();
             let mut counts: std::collections::HashMap<&str, usize> =
                 std::collections::HashMap::new();
             for n in &names {
@@ -2125,7 +2120,6 @@ mod tests {
     async fn subagent_audience_never_receives_parent_only_tools() {
         use xai_grok_tools::computer::local::LocalTerminalBackend;
         use xai_grok_tools::notification::ToolNotificationHandle;
-        use xai_grok_tools::registry::types::ToolConfig;
         for definition in [
             crate::config::AgentDefinition::default_grok_build(),
             crate::config::AgentDefinition::grok_build_ask_user(),
