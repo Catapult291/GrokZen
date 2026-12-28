@@ -224,7 +224,6 @@ impl SessionActor {
             let mut request = self.parent_cached_request(AuxCall {
                 items,
                 tools: Vec::new(),
-                hosted_tools: Vec::new(),
                 model,
                 reasoning_effort,
                 backend: client.api_backend(),
@@ -238,7 +237,6 @@ impl SessionActor {
             ConversationRequest {
                 items,
                 tools: Vec::new(),
-                hosted_tools: Vec::new(),
                 model: Some(model),
                 reasoning_effort,
                 x_grok_conv_id: Some(conv_id),

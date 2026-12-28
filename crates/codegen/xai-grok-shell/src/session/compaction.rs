@@ -154,13 +154,11 @@ impl SessionActor {
             .borrow()
             .compaction_policy()
             .wall_clock_budget_secs;
-        let hosted_tools = self.hosted_tools_for_turn();
         let (cancel, _cancel_scope) = self.compaction.cancel.enter();
         match generate_session_compact(
             history,
             compaction_tool_tokens,
             tools,
-            hosted_tools,
             client,
             self.session_info.id.clone(),
             &sampling_config,
@@ -1070,12 +1068,10 @@ impl SessionActor {
         }
         let sampling_config = self.reconstruct_full_config().await;
         let sampling_client = self.prepare_chat_completion(false).await?;
-        let backend_search_active = self.backend_search_active();
         let effective_tool_defs: Vec<xai_grok_sampling_types::ToolDefinition> = self
             .prepare_tool_definitions()
             .await
             .into_iter()
-            .filter(|td| !backend_search_active || td.function.name != "web_search")
             .collect();
         let compaction_tool_tokens =
             xai_chat_state::estimate_tool_definitions_tokens(&effective_tool_defs);
@@ -1083,8 +1079,6 @@ impl SessionActor {
             .into_iter()
             .map(xai_grok_sampling_types::ToolSpec::from)
             .collect();
-        let compaction_hosted_tools: Vec<xai_grok_sampling_types::HostedTool> =
-            self.hosted_tools_for_turn();
         if lossy_input {
             simplified_messages = xai_chat_state::compaction_utils::fit_conversation_to_budget(
                 simplified_messages,
@@ -1126,7 +1120,6 @@ impl SessionActor {
             use_short_prompt,
             user_context.clone(),
             compaction_tools.clone(),
-            compaction_hosted_tools.clone(),
             compaction_tool_tokens,
             sampling_client,
             self.session_info.id.clone(),

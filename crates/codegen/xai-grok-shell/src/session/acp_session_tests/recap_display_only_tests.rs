@@ -1177,11 +1177,6 @@ async fn side_question_request_rides_parent_prompt_cache() {
                 "side question tools must equal the main turn's specs verbatim"
             );
 
-            // The main turn sends no hosted search here, so the side question must not add one.
-            assert!(
-                actor.hosted_tools_for_turn().is_empty(),
-                "fixture must have backend search off"
-            );
             assert!(
                 !tools.iter().any(|t| j(t, "type") != "function"),
                 "no hosted tools may be added to a side question the main turn would not send: {tools:?}"
@@ -1494,7 +1489,6 @@ async fn parent_cached_request_pins_fail_length_policy() {
     let request = actor.parent_cached_request(super::side_call::AuxCall {
         items: Vec::new(),
         tools: Vec::new(),
-        hosted_tools: Vec::new(),
         model: "test-model".to_string(),
         reasoning_effort: None,
         backend: crate::sampling::ApiBackend::Messages,

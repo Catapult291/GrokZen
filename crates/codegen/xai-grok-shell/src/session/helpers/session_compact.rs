@@ -2,7 +2,7 @@ use std::path::{Component, Path};
 
 use crate::sampling::{
     ApiBackend, ChatCompletionRequest, ChatRequestMessage, Client as OaiCompatClient,
-    ConversationRequest, ConversationToolChoice, HostedTool, SamplingError, ToolChoice,
+    ConversationRequest, ConversationToolChoice, SamplingError, ToolChoice,
     ToolDefinition, ToolSpec, conversation_to_chat_messages,
 };
 use agent_client_protocol as acp;
@@ -438,7 +438,6 @@ pub(crate) async fn generate_session_compact(
     >,
     compaction_tool_tokens: u64,
     tools: Vec<ToolSpec>,
-    hosted_tools: Vec<HostedTool>,
     client: OaiCompatClient,
     session_id: acp::SessionId,
     sampling_config: &SamplingConfig,
@@ -590,7 +589,6 @@ pub(crate) async fn generate_session_compact(
                 items: chat_history,
                 tool_choice: (!tools.is_empty()).then_some(conversation_tool_choice),
                 tools,
-                hosted_tools,
                 model: Some(sampling_config.model.to_owned()),
                 temperature: Some(1.0),
                 reasoning_effort: sampling_config.reasoning_effort,
@@ -714,7 +712,6 @@ pub(crate) async fn generate_session_compact(
                 items: chat_history,
                 // Prefix-cache alignment (see doc comment).
                 tools,
-                hosted_tools,
                 model: Some(sampling_config.model.to_owned()),
                 temperature: Some(1.0),
                 reasoning_effort: sampling_config.reasoning_effort,

@@ -4746,10 +4746,6 @@ impl MvpAgent {
                 Some(cfg.toolset.codemode.to_params_json())
             },
         };
-        let backend_tools_enabled = self
-            .cfg
-            .borrow()
-            .is_feature_enabled(crate::agent::config::Feature::BackendTools);
         let managed_mcp_proxy_url = self.cfg.borrow().endpoints.proxy_url();
         let init_meta = self
             .initialize_request
@@ -4973,7 +4969,6 @@ impl MvpAgent {
                     None,
                     None,
                     disable_web_search,
-                    backend_tools_enabled,
                     respect_gitignore,
                     path_not_found_hints,
                     tool_params_json,

@@ -897,8 +897,6 @@ async fn parked_turn_does_not_respawn_two_pass_prefire() {
                     std::sync::Arc::clone(agent.tool_bridge()),
                     agent.reminder_policy().clone(),
                     policy,
-                    vec![],
-                    false,
                 );
             }
             let mut cfg = actor

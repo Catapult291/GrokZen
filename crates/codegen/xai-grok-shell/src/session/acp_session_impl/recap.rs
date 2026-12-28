@@ -126,8 +126,7 @@ impl SessionActor {
         // /btw fires mid-turn, so the snapshot may end with an assistant message whose tool_calls have no matching ToolResult yet.
         crate::session::helpers::session_recap::pop_trailing_tool_run(&mut items);
 
-        let (instruction, tool_specs, hosted_tools) =
-            self.side_question_prompt_and_tools(question, images).await;
+        let (instruction, tool_specs) = self.side_question_prompt_and_tools(question, images).await;
         items.push(instruction);
 
         let model = sampling_config.map(|c| c.model).unwrap_or_default();
@@ -152,7 +151,6 @@ impl SessionActor {
         let base_request = self.parent_cached_request(AuxCall {
             items,
             tools: tool_specs,
-            hosted_tools,
             model: model.clone(),
             reasoning_effort,
             backend: sampling_client.api_backend(),
@@ -259,11 +257,7 @@ impl SessionActor {
         &self,
         question: &str,
         images: Vec<acp::ImageContent>,
-    ) -> (
-        ConversationItem,
-        Vec<ToolSpec>,
-        Vec<xai_grok_sampling_types::HostedTool>,
-    ) {
+    ) -> (ConversationItem, Vec<ToolSpec>) {
         let tag = self.reminder_wrapper_tag();
         let mut body = side_question_instruction(tag, question);
         // In-memory only. Do not use the interjection pipeline: its cursor path
@@ -272,9 +266,9 @@ impl SessionActor {
             .prepare_side_question_images(&mut body, images, self.is_cursor_harness())
             .await;
         let instruction = side_question_item(body, &images);
-        // Same tools as the main turn: they serialize into the cached prefix, and a side question must not search past the active cutoff.
+        // Same tools as the main turn: they serialize into the cached prefix.
         let tool_specs = self.turn_base_tool_specs(&self.prepare_tool_definitions().await);
-        (instruction, tool_specs, self.hosted_tools_for_turn())
+        (instruction, tool_specs)
     }
 
     /// Sends a compact transcript of recent user messages and agent replies in one small tool-free model call.

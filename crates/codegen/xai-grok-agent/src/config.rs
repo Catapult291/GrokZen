@@ -1406,18 +1406,6 @@ impl AgentDefinition {
             .as_deref()
             .is_none_or(|a| tool_id_matches(a, id))
     }
-    /// Whether a hosted/server-side tool `id` survives the agent's own `disallowed_tools`/`tools` and the session clamp.
-    /// Hosted tools aren't in `tool_config`, so they're gated by name here.
-    /// The gate is strict: no compat-name mapping or unresolved-entry fallback like the function path.
-    pub(crate) fn hosted_tool_allowed(&self, id: &str) -> bool {
-        if tool_id_matches(&self.disallowed_tools, id) {
-            return false;
-        }
-        if !self.tools.is_empty() && !tool_id_matches(&self.tools, id) {
-            return false;
-        }
-        self.session_tools_allowed(id)
-    }
     /// True iff the active system prompt template for `audience` carries the `<task_completion_discipline>` block.
     /// Used by the TodoGate so it only fires when the prompt actually references those rules.
     /// The block was removed from every built-in template, so this returns `false`; kept so the call-site stays stable.

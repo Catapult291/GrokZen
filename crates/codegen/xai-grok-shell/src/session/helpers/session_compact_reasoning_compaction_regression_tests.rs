@@ -115,7 +115,6 @@ async fn chat_completions_compaction_extracts_summary_after_reasoning_delta() {
         chat_history,
         0,
         vec![],
-        vec![],
         client,
         acp::SessionId::new("test-session"),
         &config,
@@ -235,7 +234,6 @@ async fn chat_completions_compaction_does_not_panic_on_reasoning_sibling() {
         chat_history,
         0,
         vec![],
-        vec![],
         client,
         acp::SessionId::new("test-session"),
         &config,
@@ -301,7 +299,6 @@ async fn chat_completions_below_trigger_preserves_images_and_tools() {
         chat_history.clone(),
         0,
         tools,
-        vec![],
         client,
         acp::SessionId::new("test-session"),
         &config,
@@ -318,7 +315,6 @@ async fn chat_completions_below_trigger_preserves_images_and_tools() {
     generate_session_compact(
         chat_history,
         0,
-        vec![],
         vec![],
         client,
         acp::SessionId::new("test-session"),
@@ -457,13 +453,11 @@ async fn responses_below_trigger_preserves_images_and_tools() {
         description: Some("Reads a file".to_string()),
         parameters: json!({"type": "object", "properties": {}}),
     }];
-    let hosted = vec![HostedTool::WebSearch { options: None }];
     let client = Client::new(config.clone()).unwrap();
     generate_session_compact(
         chat_history.clone(),
         0,
         tools,
-        hosted,
         client,
         acp::SessionId::new("test-session"),
         &config,
@@ -479,7 +473,6 @@ async fn responses_below_trigger_preserves_images_and_tools() {
     generate_session_compact(
         chat_history,
         0,
-        vec![],
         vec![],
         client,
         acp::SessionId::new("test-session"),
@@ -513,10 +506,10 @@ async fn responses_below_trigger_preserves_images_and_tools() {
         "client function tool must be present: {sent_tools:?}"
     );
     assert!(
-        sent_tools
+        !sent_tools
             .iter()
             .any(|t| t.get("type") == Some(&json!("web_search"))),
-        "hosted web_search must be present for prefix alignment: {sent_tools:?}"
+        "hosted web_search must never be sent: {sent_tools:?}"
     );
     assert_preserved_compaction_body(with_tools);
 
@@ -569,7 +562,6 @@ async fn stalled_compaction_stream_times_out_as_transient() {
     let result = generate_session_compact(
         chat_history,
         0,
-        vec![],
         vec![],
         client,
         acp::SessionId::new("test-session"),
@@ -655,7 +647,6 @@ async fn completed_then_stalled_stream_errors_no_salvage() {
     let result = generate_session_compact(
         chat_history,
         0,
-        vec![],
         vec![],
         client,
         acp::SessionId::new("test-session"),
@@ -744,7 +735,6 @@ async fn substantial_partial_errors_no_salvage() {
         chat_history,
         0,
         vec![],
-        vec![],
         client,
         acp::SessionId::new("test-session"),
         &config,
@@ -828,7 +818,6 @@ async fn thin_partial_retries_on_stall() {
     let result = generate_session_compact(
         chat_history,
         0,
-        vec![],
         vec![],
         client,
         acp::SessionId::new("test-session"),

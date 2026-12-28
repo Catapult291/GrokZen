@@ -1716,7 +1716,6 @@ pub(crate) async fn run_shell_child(
         effective_runtime.role_prompt.clone(),
         None,
         ctx.disable_web_search,
-        ctx.backend_tools_enabled,
         ctx.respect_gitignore,
         ctx.path_not_found_hints,
         std::mem::take(&mut ctx.tool_params_json),

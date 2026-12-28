@@ -784,25 +784,6 @@ fn extract_context_total(value: &serde_json::Value) -> Option<u32> {
     Some(i.saturating_add(o))
 }
 
-/// Splice the raw-JSON hosted-tool entries for `web_search` and `x_search` into a serialized Responses request body's `tools` array.
-/// `x_search` has no `rs::Tool` variant, and `web_search`'s typed filters cannot carry `excluded_domains`, so both travel as raw JSON.
-/// Neither may also be emitted as a typed `rs::Tool`; the API rejects the duplicate.
-fn splice_extra_tool_entries(
-    request_body: &mut serde_json::Value,
-    entries: Vec<serde_json::Value>,
-) {
-    if entries.is_empty() {
-        return;
-    }
-    if let Some(tools) = request_body.get_mut("tools").and_then(|v| v.as_array_mut()) {
-        tools.extend(entries);
-    } else {
-        if let Some(obj) = request_body.as_object_mut() {
-            obj.insert("tools".to_owned(), serde_json::Value::Array(entries));
-        }
-    }
-}
-
 /// Parse `Retry-After` as integer seconds, capped at 120; HTTP-dates yield `None`.
 fn extract_retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
     headers
@@ -1950,12 +1931,10 @@ impl SamplingClient {
             deployment_id: request.x_grok_deployment_id.as_deref(),
             user_id: request.x_grok_user_id.as_deref(),
         };
-        let extra_tool_entries = std::mem::take(&mut request.extra_tool_entries);
         let mut request_body = serde_json::to_value(&request.inner).map_err(|e| {
             tracing::error!("Failed to serialize responses request: {}", e);
             SamplingError::Serialization(e)
         })?;
-        splice_extra_tool_entries(&mut request_body, extra_tool_entries);
         append_response_includes(&mut request_body, &self.defaults.extra_response_includes);
         // async-openai's ReasoningTextContent struct omits the `type` discriminator that the Responses API requires on input
         // Patch it in after serializing
@@ -2091,7 +2070,6 @@ impl SamplingClient {
             deployment_id: request.x_grok_deployment_id.as_deref(),
             user_id: request.x_grok_user_id.as_deref(),
         };
-        let extra_tool_entries = std::mem::take(&mut request.extra_tool_entries);
         let mut request_body = serde_json::to_value(&request.inner).map_err(|e| {
             tracing::error!("Failed to serialize responses request: {}", e);
             SamplingError::Serialization(e)
@@ -2102,7 +2080,6 @@ impl SamplingClient {
         {
             obj.insert("stream_tool_calls".to_owned(), serde_json::json!(true));
         }
-        splice_extra_tool_entries(&mut request_body, extra_tool_entries);
         append_response_includes(&mut request_body, &self.defaults.extra_response_includes);
         xai_grok_sampling_types::patch_reasoning_text_types(&mut request_body);
         // Fresh per attempt so signals never leak across retries; `None` (check disabled) sends no header and does no peek work per event
@@ -2661,9 +2638,6 @@ impl SamplingClient {
         let x_grok_transient_retry = request.x_grok_transient_retry.clone();
         let x_grok_agent_id = request.x_grok_agent_id.clone();
 
-        // The hosted tools travel as raw JSON, spliced in after serialization by `splice_extra_tool_entries`, whose doc explains why each one does
-        let extra_tools = xai_grok_sampling_types::extra_tool_entries(&request.hosted_tools);
-
         let responses_request: rs::CreateResponse = (&request).into();
 
         let mut wrapper = CreateResponseWrapper::new(responses_request);
@@ -2673,7 +2647,6 @@ impl SamplingClient {
         wrapper.x_grok_turn_idx = x_grok_turn_idx;
         wrapper.x_grok_transient_retry = x_grok_transient_retry;
         wrapper.x_grok_agent_id = x_grok_agent_id;
-        wrapper.extra_tool_entries = extra_tools;
         wrapper.traceparent = request.traceparent;
 
         if let Some(trace) = trace {
@@ -2698,9 +2671,6 @@ impl SamplingClient {
         let x_grok_transient_retry = request.x_grok_transient_retry.clone();
         let x_grok_agent_id = request.x_grok_agent_id.clone();
 
-        // The hosted tools travel as raw JSON, spliced in by `create_response` via `splice_extra_tool_entries`, whose doc explains why
-        let extra_tools = xai_grok_sampling_types::extra_tool_entries(&request.hosted_tools);
-
         let responses_request: rs::CreateResponse = (&request).into();
 
         let mut wrapper = CreateResponseWrapper::new(responses_request);
@@ -2710,7 +2680,6 @@ impl SamplingClient {
         wrapper.x_grok_turn_idx = x_grok_turn_idx;
         wrapper.x_grok_transient_retry = x_grok_transient_retry;
         wrapper.x_grok_agent_id = x_grok_agent_id;
-        wrapper.extra_tool_entries = extra_tools;
 
         if let Some(trace) = trace {
             wrapper.trace = Some(trace);
@@ -2898,36 +2867,6 @@ mod tests {
     use xai_grok_sampling_types::types::ChatRequestMessage;
 
     #[test]
-    fn splice_extra_tool_entries_extends_existing_tools_array() {
-        let mut body = serde_json::json!({ "tools": [{ "type": "function" }] });
-        splice_extra_tool_entries(&mut body, vec![serde_json::json!({ "type": "web_search" })]);
-        assert_eq!(
-            body.get("tools"),
-            Some(&serde_json::json!([{ "type": "function" }, { "type": "web_search" }]))
-        );
-    }
-
-    #[test]
-    fn splice_extra_tool_entries_creates_tools_array_when_absent() {
-        let mut body = serde_json::json!({});
-        splice_extra_tool_entries(&mut body, vec![serde_json::json!({ "type": "web_search" })]);
-        assert_eq!(
-            body.get("tools"),
-            Some(&serde_json::json!([{ "type": "web_search" }]))
-        );
-    }
-
-    #[test]
-    fn splice_extra_tool_entries_noop_when_empty() {
-        let mut body = serde_json::json!({ "tools": [{ "type": "function" }] });
-        splice_extra_tool_entries(&mut body, vec![]);
-        assert_eq!(
-            body.get("tools"),
-            Some(&serde_json::json!([{ "type": "function" }]))
-        );
-    }
-
-    #[test]
     fn stream_collect_error_preserves_should_retry() {
         let info = SamplingErrorInfo {
             kind: crate::events::SamplingErrorKind::Api,
@@ -3097,21 +3036,18 @@ mod tests {
             ..minimal_config()
         })
         .unwrap();
-        let mut request = rs::CreateResponse {
+        let request = rs::CreateResponse {
             input: rs::InputParam::Text("hi".to_owned()),
             include: Some(vec![rs::IncludeEnum::ReasoningEncryptedContent]),
-            tools: Some(vec![rs::Tool::WebSearch(rs::WebSearchTool::default())]),
             ..Default::default()
         };
-        let mut wrapper = CreateResponseWrapper::new(request.clone());
-        wrapper.extra_tool_entries = vec![serde_json::json!({"type": "x_search"})];
+        let wrapper = CreateResponseWrapper::new(request.clone());
         if streaming {
             let (_stream, _model_metadata, _doom_loop_collector) = client
                 .create_response_stream(wrapper)
                 .await
                 .expect("streaming request should succeed");
         } else {
-            request.tools = None;
             client
                 .create_response(CreateResponseWrapper::new(request))
                 .await
@@ -3142,14 +3078,7 @@ mod tests {
             stream.get("include"),
         );
         assert_eq!(Some(true), stream.get("stream").and_then(|v| v.as_bool()));
-        assert!(
-            stream
-                .get("tools")
-                .and_then(|v| v.as_array())
-                .into_iter()
-                .flatten()
-                .any(|tool| tool.get("type") == Some(&serde_json::json!("x_search")))
-        );
+        assert!(stream.get("tools").is_none());
     }
 
     const EMPTY_CHAT_COMPLETION_JSON: &str =

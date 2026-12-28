@@ -503,7 +503,7 @@ pub(crate) fn stream_responses_tracked<'a>(
                 | ResponseStreamEvent::ResponseWebSearchCallSearching(_) => {}
 
                 // Code interpreter runs server-side, like web/x search
-                // The shell renders that as a client `tool_use` and `user` `tool_result` split grok has no HostedTool::CodeInterpreter, so these events never arrive under the current hosted-tool set
+                // The shell renders that as a client `tool_use` and `user` `tool_result` split; grok never requests hosted code interpreter tools, so these events only arrive from a server-side default
                 // The started event fires on InProgress; the full payload (code and outputs) rides ResponseOutputItemDone(CodeInterpreterCall) below
                 ResponseStreamEvent::ResponseCodeInterpreterCallInProgress(ev) => {
                     yield SamplingEvent::BackendToolCallStarted {

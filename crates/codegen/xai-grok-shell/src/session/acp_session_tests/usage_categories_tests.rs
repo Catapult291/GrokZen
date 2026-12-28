@@ -104,8 +104,6 @@ async fn usage_categories_include_agents_md_with_count() {
                 bridge,
                 xai_grok_agent::ReminderPolicy::default(),
                 xai_grok_agent::CompactionPolicy::default(),
-                vec![],
-                false,
             );
             let rows = actor.usage_categories().await;
             let agents = rows

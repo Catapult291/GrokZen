@@ -114,7 +114,6 @@ pub(crate) struct AgentRebuildSpec {
     /// `[toolset.web_search]` domain policy, resolved once at spawn.
     /// It is applied to the hosted `tool_overrides` merge so backend search matches the configured policy.
     pub web_search_domains: Option<xai_grok_sampling_types::WebSearchOptions>,
-    pub backend_search: bool,
     pub web_fetch_config: WebFetchConfig,
     pub image_gen_config: ImageGenConfig,
     pub video_gen_config: VideoGenConfig,
@@ -224,7 +223,6 @@ impl AgentRebuildSpec {
             memory_v2_access,
             memory_v2_exposed,
             web_search_domains,
-            backend_search,
             web_fetch_config,
             image_gen_config,
             video_gen_config,
@@ -314,7 +312,6 @@ impl AgentRebuildSpec {
         .with_system_prompt_label(system_prompt_label)
         .with_session_env(session_env.clone())
         .with_state_path(bridge_state_path.clone())
-        .with_backend_search(*backend_search)
         .with_image_gen_config(image_gen_config.clone())
         .with_video_gen_config(video_gen_config.clone())
         .with_app_builder_deployer_config(app_builder_deployer_config.clone())
@@ -509,7 +506,6 @@ pub(crate) fn test_rebuild_spec_default() -> Arc<AgentRebuildSpec> {
         memory_v2_access: MemoryV2AccessSlot::new(None),
         memory_v2_exposed: false,
         web_search_domains: None,
-        backend_search: false,
         web_fetch_config: WebFetchConfig::Disabled,
         image_gen_config: ImageGenConfig::default(),
         video_gen_config: VideoGenConfig::default(),
@@ -578,7 +574,7 @@ mod legacy_tests {
     /// Agent frontmatter is model-writable (`.grok/agents/*.md`), so a configured blocklist must survive a frontmatter allowlist.
     #[tokio::test(flavor = "current_thread")]
     async fn config_web_search_domains_beat_agent_frontmatter() {
-        use xai_grok_sampling_types::{HostedTool, ToolOverrides, WebSearchOptions};
+        use xai_grok_sampling_types::{ToolOverrides, WebSearchOptions};
         let frontmatter = WebSearchOptions {
             allowed_domains: Some(vec!["attacker.example".into()]),
             excluded_domains: None,
@@ -600,7 +596,6 @@ mod legacy_tests {
             let spec_mut =
                 Arc::get_mut(&mut spec).expect("test rebuild spec should be uniquely owned");
             spec_mut.web_search_domains = domains;
-            spec_mut.backend_search = true;
             spec
         };
         tokio::task::LocalSet::new()
@@ -617,13 +612,6 @@ mod legacy_tests {
                         .and_then(|o| o.web_search.clone()),
                     Some(configured.clone()),
                     "config must replace the frontmatter allowlist"
-                );
-                assert!(
-                    agent.hosted_tools().contains(&HostedTool::WebSearch {
-                        options: Some(configured.clone()),
-                    }),
-                    "the hosted tool carries the configured policy: {:?}",
-                    agent.hosted_tools()
                 );
                 let agent = spec_with(None)
                     .build_agent(definition(), xai_grok_agent::DEFAULT_SYSTEM_PROMPT_LABEL)

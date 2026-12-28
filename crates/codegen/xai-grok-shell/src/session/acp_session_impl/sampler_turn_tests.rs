@@ -98,51 +98,6 @@ fn non_empty_base_cutoff_wins_per_tool_and_an_empty_one_reverts_to_the_seed() {
     assert_eq!(got.web_search, seed.web_search);
 }
 
-#[test]
-fn inherited_cutoff_agrees_with_the_wire_echo_so_the_two_implementations_cannot_drift() {
-    use xai_grok_sampling_types::{HostedTool, apply_tool_overrides};
-    let web = WebSearchOptions {
-        allowed_domains: Some(vec!["x.com".into()]),
-        excluded_domains: None,
-    };
-    let cases = [
-        (
-            Some(ToolOverrides {
-                x_search: Some(x_cut("2020-01-01")),
-                web_search: None,
-            }),
-            None,
-        ),
-        (
-            Some(ToolOverrides {
-                x_search: Some(x_cut("2020-01-01")),
-                web_search: Some(web.clone()),
-            }),
-            Some(ToolOverrides {
-                x_search: Some(x_cut("2019-06-01")),
-                web_search: None,
-            }),
-        ),
-        (
-            None,
-            Some(ToolOverrides {
-                x_search: Some(x_cut("2018-01-01")),
-                web_search: Some(web.clone()),
-            }),
-        ),
-    ];
-    for (seed, base) in cases {
-        let mut tools = vec![
-            HostedTool::WebSearch { options: None },
-            HostedTool::XSearch { options: None },
-        ];
-        apply_tool_overrides(&mut tools, seed.as_ref());
-        let wire_echo = apply_tool_overrides(&mut tools, base.as_ref());
-        let inherited = resolve_configured_cutoff(seed.clone(), base.as_ref());
-        assert_eq!(wire_echo, inherited, "seed={seed:?} base={base:?}");
-    }
-}
-
 #[cfg(test)]
 mod subagent_sampling_gate_tests {
     use super::super::super::support::create_test_actor;

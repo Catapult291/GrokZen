@@ -2943,11 +2943,6 @@ impl SessionActor {
                 );
                 self.push_system_reminder(crate::session::long_reasoning_reminder::REMINDER);
             }
-            let backend_search_active = self.backend_search_active();
-            tracing::debug!(
-                backend_search_active,
-                "backend_search: turn tool resolution"
-            );
             let bridge = self.agent.borrow().tool_bridge().clone();
             let messaging_grant = if bridge
                 .read_resource::<
@@ -3065,7 +3060,6 @@ impl SessionActor {
             if structured_output_native {
                 request.json_schema = json_schema.clone();
             }
-            request.hosted_tools = self.hosted_tools_for_turn();
             request.max_output_tokens = self
                 .tool_context
                 .clamp_task_model_request(request.max_output_tokens)

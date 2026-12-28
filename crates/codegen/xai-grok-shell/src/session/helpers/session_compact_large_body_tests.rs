@@ -201,7 +201,6 @@ async fn responses_large_tool_result_images_fit_transport_limit() {
         prepared,
         0,
         tools,
-        vec![],
         client,
         acp::SessionId::new("large-body-test"),
         &config,

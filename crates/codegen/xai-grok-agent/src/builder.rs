@@ -60,7 +60,6 @@ pub struct AgentBuilder {
     state_path: Option<PathBuf>,
     memory_backend: Option<Arc<dyn xai_grok_tools::types::memory_backend::MemoryBackend>>,
     /// When true, web search and X search go to the agentic sampler as native server-side tools instead of registering as local Function tools.
-    backend_search: bool,
     web_fetch_config: xai_grok_tools::implementations::grok_build::web_fetch::WebFetchConfig,
     lsp: Option<std::sync::Arc<dyn xai_grok_tools::implementations::lsp::LspBackend>>,
     image_gen_config: xai_grok_tools::implementations::grok_build::image_gen::ImageGenConfig,
@@ -390,7 +389,6 @@ impl AgentBuilder {
             session_env: None,
             state_path: None,
             memory_backend: None,
-            backend_search: false,
             web_fetch_config: Default::default(),
             lsp: None,
             image_gen_config: Default::default(),
@@ -584,11 +582,6 @@ impl AgentBuilder {
         handle: xai_grok_tools::implementations::grok_build::scheduler::types::SchedulerHandle,
     ) -> Self {
         self.parent_scheduler_handle = Some(handle);
-        self
-    }
-    /// Per-model gating is applied at request time, not here.
-    pub fn with_backend_search(mut self, enabled: bool) -> Self {
-        self.backend_search = enabled;
         self
     }
     /// `Disabled` (default) does not register the tool; flagged via remote `web_fetch_enabled` and the `GROK_WEB_FETCH` env.
@@ -1219,7 +1212,6 @@ impl AgentBuilder {
         xai_grok_tools::implementations::grok_build::task::types::prune_orphaned_subagent_tools(
             &mut tool_config,
         );
-        let use_backend_search = self.backend_search;
         let (tool_registry_timer, tool_registry_span) = build_await_step!("tool_registry");
         let tool_bridge = ToolBridge::finalize_builder(
             tool_bridge_builder,
@@ -1406,19 +1398,6 @@ impl AgentBuilder {
         {
             definition.description = rendered;
         }
-        let mut hosted_tools = Vec::new();
-        if use_backend_search {
-            if definition.hosted_tool_allowed("web_search") {
-                hosted_tools.push(xai_grok_sampling_types::HostedTool::WebSearch { options: None });
-            }
-            if definition.hosted_tool_allowed("x_search") {
-                hosted_tools.push(xai_grok_sampling_types::HostedTool::XSearch { options: None });
-            }
-            xai_grok_sampling_types::apply_tool_overrides(
-                &mut hosted_tools,
-                definition.tool_overrides.as_ref(),
-            );
-        }
         #[allow(clippy::arc_with_non_send_sync)]
         let tool_bridge = Arc::new(tool_bridge);
         Ok(Agent::new(
@@ -1428,8 +1407,6 @@ impl AgentBuilder {
             tool_bridge,
             self.reminder_policy,
             self.compaction_policy,
-            hosted_tools,
-            use_backend_search,
         ))
     }
 }
@@ -2499,23 +2476,6 @@ mod tests {
         def.session_tools_denylist = Some(vec!["read_file".into()]);
         assert!(!def.session_tools_allowed("read_file"));
     }
-    #[test]
-    fn hosted_tool_gating() {
-        let base = crate::config::AgentDefinition::general_purpose;
-        assert!(base().hosted_tool_allowed("web_search"));
-        assert!(base().hosted_tool_allowed("x_search"));
-        let mut d = base();
-        d.disallowed_tools = vec!["x_search".into()];
-        assert!(!d.hosted_tool_allowed("x_search"));
-        assert!(d.hosted_tool_allowed("web_search"));
-        let mut d = base();
-        d.tools = vec!["read_file".into()];
-        assert!(!d.hosted_tool_allowed("web_search"));
-        assert!(!d.hosted_tool_allowed("x_search"));
-        let mut d = base();
-        d.session_tools_allowlist = Some(vec!["read_file".into()]);
-        assert!(!d.hosted_tool_allowed("web_search"));
-    }
     const AGENT_TOOLS_BASE: &[&str] = &["read_file", "run_terminal_cmd"];
     #[tokio::test]
     async fn agent_type_restricted_to_listed_types() {
@@ -3231,105 +3191,6 @@ mod tests {
         assert!(
             !names.contains(&"search_replace".to_string()),
             "no full-toolset fallback — Edit must be excluded; got: {names:?}"
-        );
-    }
-    async fn build_with_backend_search(
-        backend_search_enabled: bool,
-        disallowed_tools: &[&str],
-        tool_overrides: Option<xai_grok_sampling_types::ToolOverrides>,
-    ) -> crate::agent::Agent {
-        use xai_grok_tools::computer::local::LocalTerminalBackend;
-        use xai_grok_tools::notification::ToolNotificationHandle;
-        let mut def = crate::config::AgentDefinition::default_grok_build();
-        def.disallowed_tools = disallowed_tools.iter().map(|s| s.to_string()).collect();
-        def.tool_overrides = tool_overrides;
-        AgentBuilder::new(
-            std::env::temp_dir(),
-            Arc::new(LocalTerminalBackend::new()),
-            ToolNotificationHandle::noop(),
-        )
-        .from_definition(def)
-        .with_backend_search(backend_search_enabled)
-        .build()
-        .await
-        .expect("agent should build for backend-search test case")
-    }
-    #[tokio::test]
-    async fn disallowed_web_search_strips_hosted_tool() {
-        let agent = build_with_backend_search(true, &["web_search"], None).await;
-        let hosted = agent.hosted_tools();
-        assert!(
-            !hosted
-                .iter()
-                .any(|t| matches!(t, xai_grok_sampling_types::HostedTool::WebSearch { .. })),
-            "hosted WebSearch must be removed when web_search is disallowed, got: {hosted:?}"
-        );
-        assert!(
-            hosted
-                .iter()
-                .any(|t| matches!(t, xai_grok_sampling_types::HostedTool::XSearch { .. })),
-            "XSearch must remain when only web_search is disallowed, got: {hosted:?}"
-        );
-    }
-    #[tokio::test]
-    async fn hosted_tools_populated_when_backend_search_enabled() {
-        let agent = build_with_backend_search(true, &[], None).await;
-        assert!(agent.backend_search_enabled());
-        let hosted = agent.hosted_tools();
-        assert!(
-            hosted
-                .iter()
-                .any(|t| matches!(t, xai_grok_sampling_types::HostedTool::WebSearch { .. })),
-            "expected WebSearch hosted tool, got: {hosted:?}"
-        );
-        assert!(
-            hosted
-                .iter()
-                .any(|t| matches!(t, xai_grok_sampling_types::HostedTool::XSearch { .. })),
-            "expected XSearch hosted tool, got: {hosted:?}"
-        );
-    }
-    #[tokio::test]
-    async fn hosted_tools_populate_xsearch_for_backend_search() {
-        let agent = build_with_backend_search(true, &[], None).await;
-        let hosted = agent.hosted_tools();
-        assert!(
-            hosted
-                .iter()
-                .any(|t| matches!(t, xai_grok_sampling_types::HostedTool::XSearch { .. })),
-            "expected XSearch hosted tool, got: {hosted:?}"
-        );
-    }
-    #[tokio::test]
-    async fn hosted_tools_empty_when_backend_search_disabled() {
-        let agent = build_with_backend_search(false, &[], None).await;
-        assert!(!agent.backend_search_enabled());
-        assert!(agent.hosted_tools().is_empty());
-    }
-    #[tokio::test]
-    async fn hosted_tools_bake_definition_tool_overrides_into_options() {
-        let x_search = xai_grok_sampling_types::XSearchOptions {
-            date_bound: Some(
-                xai_grok_sampling_types::SearchDateBound::new(None, Some("2024-03-15".into()))
-                    .unwrap(),
-            ),
-        };
-        let agent = build_with_backend_search(
-            true,
-            &[],
-            Some(xai_grok_sampling_types::ToolOverrides {
-                x_search: Some(x_search.clone()),
-                web_search: None,
-            }),
-        )
-        .await;
-        assert!(
-            agent
-                .hosted_tools()
-                .contains(&xai_grok_sampling_types::HostedTool::XSearch {
-                    options: Some(x_search),
-                }),
-            "definition tool_overrides must be applied to HostedTool options"
         );
     }
 }

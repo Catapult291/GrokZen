@@ -1272,10 +1272,6 @@ pub struct CreateResponseWrapper {
     pub trace: Option<Box<dyn TraceContext>>,
     /// Caller span's W3C `traceparent`; see [`crate::ConversationRequest::traceparent`].
     pub traceparent: Option<String>,
-
-    /// xAI-specific tool definitions that can't be expressed via `async_openai`'s `rs::Tool` enum (e.g., `x_search`).
-    /// They are injected as raw JSON into the serialized request body's `tools` array.
-    pub extra_tool_entries: Vec<serde_json::Value>,
 }
 
 impl CreateResponseWrapper {
@@ -1292,7 +1288,6 @@ impl CreateResponseWrapper {
             x_grok_user_id: None,
             trace: None,
             traceparent: None,
-            extra_tool_entries: vec![],
         }
     }
 

@@ -1,6 +1,5 @@
 use super::test_support::*;
 use super::*;
-use crate::tool_overrides::*;
 use assert_matches::assert_matches;
 
 #[test]
@@ -23,35 +22,22 @@ fn test_conversation_request_to_responses_api() {
 }
 
 #[test]
-fn function_tool_colliding_with_hosted_web_search_is_dropped() {
-    let mut req =
-        ConversationRequest::from_items(vec![ConversationItem::user("hi")]).with_tools(vec![
-            ToolSpec {
-                name: "web_search".to_string(),
-                description: Some("local web search".to_string()),
-                parameters: serde_json::json!({"type": "object"}),
-            },
-            ToolSpec {
-                name: "read_file".to_string(),
-                description: None,
-                parameters: serde_json::json!({"type": "object"}),
-            },
-        ]);
-    req.hosted_tools = vec![HostedTool::WebSearch { options: None }];
+fn function_tools_named_web_search_and_x_search_stay_client_functions() {
+    let req = ConversationRequest::from_items(vec![ConversationItem::user("hi")]).with_tools(vec![
+        ToolSpec {
+            name: "web_search".to_string(),
+            description: Some("local web search".to_string()),
+            parameters: serde_json::json!({"type": "object"}),
+        },
+        ToolSpec {
+            name: "x_search".to_string(),
+            description: None,
+            parameters: serde_json::json!({"type": "object"}),
+        },
+    ]);
 
     let responses_req: rs::CreateResponse = (&req).into();
     let tools = responses_req.tools.expect("tools should be set");
-
-    // web_search is emitted as a raw-JSON `extra_tool_entries` entry, so it never appears as a native `rs::Tool::WebSearch`
-    // The raw entry can carry `excluded_domains`, which async_openai's typed filter omits
-    let web_search_count = tools
-        .iter()
-        .filter(|t| matches!(t, rs::Tool::WebSearch(_)))
-        .count();
-    assert_eq!(
-        web_search_count, 0,
-        "web_search is not a native tool: {tools:?}"
-    );
     let function_names: Vec<&str> = tools
         .iter()
         .filter_map(|t| match t {
@@ -59,109 +45,8 @@ fn function_tool_colliding_with_hosted_web_search_is_dropped() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        function_names,
-        vec!["read_file"],
-        "colliding function tool must be dropped"
-    );
-
-    // The hosted web_search is emitted as a raw entry instead.
-    let entries = extra_tool_entries(&req.hosted_tools);
-    assert_eq!(entries, vec![serde_json::json!({"type": "web_search"})]);
-}
-
-#[test]
-fn function_tool_colliding_with_hosted_x_search_is_dropped() {
-    let mut req =
-        ConversationRequest::from_items(vec![ConversationItem::user("hi")]).with_tools(vec![
-            ToolSpec {
-                name: "x_search".to_string(),
-                description: None,
-                parameters: serde_json::json!({"type": "object"}),
-            },
-        ]);
-    req.hosted_tools = vec![HostedTool::XSearch { options: None }];
-
-    let responses_req: rs::CreateResponse = (&req).into();
-    let tools = responses_req.tools.unwrap_or_default();
-    assert!(tools.is_empty(), "expected no tools, got: {tools:?}");
-    let entries = extra_tool_entries(&req.hosted_tools);
-    assert_eq!(entries, vec![serde_json::json!({"type": "x_search"})]);
-}
-
-/// The hosted `web_search` domain policy only reaches the API through this raw entry (async_openai's typed filters model no blocklist).
-/// Both filters must survive the conversion from `HostedTool` to `extra_tool_entries`.
-/// An empty or absent policy must stay byte-identical to the bare tool.
-#[test]
-fn web_search_domain_filters_reach_the_tool_entry() {
-    let hosted = |options: Option<WebSearchOptions>| {
-        extra_tool_entries(&[HostedTool::WebSearch { options }])
-    };
-    assert_eq!(
-        hosted(Some(WebSearchOptions {
-            allowed_domains: Some(vec!["docs.x.ai".into(), "arxiv.org".into()]),
-            excluded_domains: None,
-        })),
-        vec![serde_json::json!({
-            "type": "web_search",
-            "filters": { "allowed_domains": ["docs.x.ai", "arxiv.org"] },
-        })]
-    );
-    assert_eq!(
-        hosted(Some(WebSearchOptions {
-            allowed_domains: None,
-            excluded_domains: Some(vec!["reddit.com".into()]),
-        })),
-        vec![serde_json::json!({
-            "type": "web_search",
-            "filters": { "excluded_domains": ["reddit.com"] },
-        })]
-    );
-
-    // No policy (absent, default, or empty lists) emits the bare tool.
-    let bare = vec![serde_json::json!({ "type": "web_search" })];
-    assert_eq!(hosted(None), bare);
-    assert_eq!(hosted(Some(WebSearchOptions::default())), bare);
-    assert_eq!(
-        hosted(Some(WebSearchOptions {
-            allowed_domains: Some(vec![]),
-            excluded_domains: Some(vec![]),
-        })),
-        bare
-    );
-}
-
-#[test]
-fn x_search_serializes_to_the_tool_entry() {
-    // A full bound reaches the flat snake_case entry; an empty or `None` bound emits the bare entry.
-    let dated = extra_tool_entries(&[HostedTool::XSearch {
-        options: Some(XSearchOptions {
-            date_bound: Some(
-                SearchDateBound::new(Some("2024-01-01".into()), Some("2024-03-15".into())).unwrap(),
-            ),
-        }),
-    }]);
-    assert_eq!(
-        dated,
-        vec![serde_json::json!({
-            "type": "x_search",
-            "from_date": "2024-01-01",
-            "to_date": "2024-03-15",
-        })]
-    );
-    let bare = vec![serde_json::json!({"type": "x_search"})];
-    assert_eq!(
-        extra_tool_entries(&[HostedTool::XSearch {
-            options: Some(XSearchOptions {
-                date_bound: Some(SearchDateBound::new(None, None).unwrap()),
-            }),
-        }]),
-        bare
-    );
-    assert_eq!(
-        extra_tool_entries(&[HostedTool::XSearch { options: None }]),
-        bare
-    );
+    assert_eq!(function_names, vec!["web_search", "x_search"]);
+    assert!(!tools.iter().any(|t| matches!(t, rs::Tool::WebSearch(_))));
 }
 
 #[test]

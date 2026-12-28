@@ -309,7 +309,6 @@ pub(crate) struct SubagentSpawnContext {
     /// Subagent classifier fires append to the same log file.
     /// `None` when the parent did not enable debug mode.
     pub laziness_debug_log: Option<std::path::PathBuf>,
-    pub backend_tools_enabled: bool,
     /// Whether tools should respect `.gitignore` patterns.
     /// Inherited from the parent session.
     pub respect_gitignore: bool,

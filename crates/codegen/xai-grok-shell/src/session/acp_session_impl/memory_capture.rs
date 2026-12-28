@@ -1017,7 +1017,6 @@ impl SessionActor {
             reasoning_effort,
         );
         debug_assert!(request.tools.is_empty());
-        debug_assert!(request.hosted_tools.is_empty());
         let response = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(CaptureExtractionFailure::retryable(
@@ -1485,7 +1484,6 @@ mod tests {
             None,
         );
         assert!(request.tools.is_empty());
-        assert!(request.hosted_tools.is_empty());
         assert!(request.tool_choice.is_none());
         assert!(request.json_schema.is_some());
         assert_eq!(

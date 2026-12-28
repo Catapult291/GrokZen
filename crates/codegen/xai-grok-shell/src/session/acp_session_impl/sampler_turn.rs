@@ -347,55 +347,12 @@ impl SessionActor {
     /// The exact tool specs a turn sends before its structured-output append.
     /// Shared with `SnapshotToolDefinitions` so verbatim mirrors preserve the parent schema.
     pub(crate) fn turn_base_tool_specs(&self, defs: &[ToolDefinition]) -> Vec<ToolSpec> {
-        let backend_search_active = self.backend_search_active();
-        defs.iter()
-            .filter(|td| !backend_search_active || td.function.name != "web_search")
-            .cloned()
-            .map(ToolSpec::from)
-            .collect()
+        defs.iter().cloned().map(ToolSpec::from).collect()
     }
 
-    /// Hosted tools with overrides applied, plus the applied overrides to echo, in one pass.
-    fn resolve_hosted(
-        &self,
-    ) -> (
-        Vec<xai_grok_sampling_types::HostedTool>,
-        xai_grok_sampling_types::ToolOverrides,
-    ) {
-        let mut tools = self.agent.borrow().hosted_tools().to_vec();
-        let applied = xai_grok_sampling_types::apply_tool_overrides(
-            &mut tools,
-            self.tool_overrides.borrow().as_ref(),
-        );
-        (tools, applied)
-    }
-
-    /// Ungated. Prefer [`Self::hosted_tools_for_turn`], which folds in the backend-search gate.
-    pub(crate) fn effective_hosted_tools(&self) -> Vec<xai_grok_sampling_types::HostedTool> {
-        self.resolve_hosted().0
-    }
-
-    pub(crate) fn hosted_tools_for_turn(&self) -> Vec<xai_grok_sampling_types::HostedTool> {
-        if self.backend_search_active() {
-            self.effective_hosted_tools()
-        } else {
-            Vec::new()
-        }
-    }
-
-    /// The applied overrides to echo, or `None` when backend search is off.
-    pub(crate) fn effective_tool_overrides(
-        &self,
-    ) -> Option<xai_grok_sampling_types::ToolOverrides> {
-        if !self.backend_search_active() {
-            return None;
-        }
-        let applied = self.resolve_hosted().1;
-        (!applied.is_empty()).then_some(applied)
-    }
-
-    pub(crate) fn backend_search_active(&self) -> bool {
-        self.agent.borrow().backend_search_enabled() && self.supports_backend_search.get()
+    /// Hosted search tools were removed; no applied tool overrides are echoed.
+    pub(crate) fn effective_tool_overrides(&self) -> Option<xai_grok_sampling_types::ToolOverrides> {
+        None
     }
 
     /// Set the per-turn override and emit it before any turn runs, so a subagent spawned this turn inherits it.
@@ -902,7 +859,6 @@ impl SessionActor {
                     let request = ConversationRequest {
                         items,
                         tools: vec![],
-                        hosted_tools: vec![],
                         tool_choice: None,
                         model: Some(model),
                         // Thinking modes can reject explicit temperature or output limits, so retain provider defaults; the schema bounds output

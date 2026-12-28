@@ -57,22 +57,6 @@ pub(crate) async fn test_agent_default() -> xai_grok_agent::Agent {
     test_agent_with_tools(vec![]).await
 }
 #[cfg(test)]
-pub(crate) async fn test_agent_backend_search(
-    hosted_tools: Vec<xai_grok_sampling_types::HostedTool>,
-) -> xai_grok_agent::Agent {
-    let base = test_agent_default().await;
-    xai_grok_agent::Agent::new(
-        base.definition().clone(),
-        xai_grok_agent::PromptContext::default(),
-        String::new(),
-        base.tool_bridge().clone(),
-        xai_grok_agent::ReminderPolicy::default(),
-        xai_grok_agent::CompactionPolicy::default(),
-        hosted_tools,
-        true,
-    )
-}
-#[cfg(test)]
 pub(crate) async fn test_agent_with_goal_tool() -> xai_grok_agent::Agent {
     use xai_grok_tools::implementations::grok_build::update_goal::UpdateGoalTool;
     use xai_grok_tools::registry::types::ToolConfig;
@@ -183,8 +167,6 @@ async fn test_agent_from_config(
         tool_bridge,
         xai_grok_agent::ReminderPolicy::default(),
         xai_grok_agent::CompactionPolicy::default(),
-        vec![],
-        false,
     )
 }
 #[cfg(test)]

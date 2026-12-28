@@ -141,7 +141,6 @@ impl SessionActor {
 pub(crate) struct AuxCall {
     pub(crate) items: Vec<ConversationItem>,
     pub(crate) tools: Vec<ToolSpec>,
-    pub(crate) hosted_tools: Vec<xai_grok_sampling_types::HostedTool>,
     pub(crate) model: String,
     /// Must match the main turn's, or the prompt differs before the conversation history even starts.
     pub(crate) reasoning_effort: Option<xai_grok_sampling_types::ReasoningEffort>,
@@ -212,7 +211,6 @@ impl SessionActor {
             items: xai_chat_state::compaction_utils::ModelRequestHistory::from_raw(call.items)
                 .into_items(),
             tools: call.tools,
-            hosted_tools: call.hosted_tools,
             model: Some(call.model),
             temperature: None,
             // Effort changes the prompt ahead of the conversation history, so dropping it here would share no prefix with the main turn.

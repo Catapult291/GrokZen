@@ -9,9 +9,7 @@ mod responses;
 
 pub use chat_completions::{conversation_item_to_chat_message, conversation_to_chat_messages};
 pub use messages::build_messages_request;
-pub use responses::{
-    extra_tool_entries, patch_reasoning_text_types, response_to_conversation_items,
-};
+pub use responses::{patch_reasoning_text_types, response_to_conversation_items};
 
 use std::sync::Arc;
 
@@ -106,7 +104,6 @@ pub fn dedup_tool_calls_by_signature(tool_calls: &mut Vec<ToolCall>) -> usize {
 use serde::{Deserialize, Serialize};
 
 use crate::rs;
-use crate::tool_overrides::{ToolOverrides, WebSearchOptions, XSearchOptions, drop_empty};
 use crate::types::{
     ChatCompletionRequest, ChatContentBlock, ChatRequestMessage, ChatResponseMessage, FinishReason,
     ImageUrl, MessageContent, Role, ToolCallRequest, ToolChoice, ToolDefinition, TraceContext,
@@ -553,54 +550,6 @@ pub struct ToolSpec {
     pub parameters: serde_json::Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostedTool {
-    WebSearch { options: Option<WebSearchOptions> },
-    XSearch { options: Option<XSearchOptions> },
-}
-
-impl HostedTool {
-    pub fn wire_name(&self) -> &'static str {
-        match self {
-            HostedTool::WebSearch { .. } => "web_search",
-            HostedTool::XSearch { .. } => "x_search",
-        }
-    }
-}
-
-/// Resolve `overrides` onto the hosted tools in place so the serialized request matches the returned echo.
-/// Empty options normalize to absent (via `drop_empty`), so a stray `{}` never clears a seeded bound.
-/// Returns the applied overrides.
-pub fn apply_tool_overrides(
-    tools: &mut [HostedTool],
-    overrides: Option<&ToolOverrides>,
-) -> ToolOverrides {
-    let mut applied = ToolOverrides::default();
-    for tool in tools.iter_mut() {
-        match tool {
-            HostedTool::XSearch { options } => {
-                if let Some(x) = drop_empty(
-                    overrides.and_then(|o| o.x_search.clone()),
-                    XSearchOptions::is_empty,
-                ) {
-                    *options = Some(x);
-                }
-                applied.x_search = drop_empty(options.clone(), XSearchOptions::is_empty);
-            }
-            HostedTool::WebSearch { options } => {
-                if let Some(w) = drop_empty(
-                    overrides.and_then(|o| o.web_search.clone()),
-                    WebSearchOptions::is_empty,
-                ) {
-                    *options = Some(w);
-                }
-                applied.web_search = drop_empty(options.clone(), WebSearchOptions::is_empty);
-            }
-        }
-    }
-    applied
-}
-
 impl From<ToolDefinition> for ToolSpec {
     fn from(td: ToolDefinition) -> Self {
         Self {
@@ -686,9 +635,6 @@ pub struct ConversationRequest {
     pub items: Vec<ConversationItem>,
     /// Available tools (client-side, sent as Function definitions)
     pub tools: Vec<ToolSpec>,
-    /// Backend-hosted tools (sent as native Responses API tool types).
-    /// These are executed server-side by the agentic sampler during inference.
-    pub hosted_tools: Vec<HostedTool>,
     /// Tool choice behavior
     pub tool_choice: Option<ConversationToolChoice>,
     /// Model to use (if not using client default)
@@ -2488,46 +2434,6 @@ mod tests {
         }
         .apply(base);
         assert!(cleared.is_none());
-    }
-
-    #[test]
-    fn empty_per_turn_override_never_clears_a_seeded_cutoff() {
-        use serde_json::json;
-        // A stray empty `{}` carries no instruction, so a definition-seeded cutoff must survive it
-        // Only an explicit bound changes the window; `null` reverts to the seed
-        let update = ToolOverridesUpdate::parse(&json!({"xSearch": {}}))
-            .unwrap()
-            .apply(None);
-        let mut tools = vec![HostedTool::XSearch {
-            options: Some(XSearchOptions {
-                date_bound: Some(SearchDateBound::new(None, Some("2024-01-01".into())).unwrap()),
-            }),
-        }];
-        let applied = apply_tool_overrides(&mut tools, update.as_ref());
-        assert_eq!(
-            applied
-                .x_search
-                .and_then(|x| x.date_bound)
-                .and_then(|b| b.to_date().map(str::to_owned)),
-            Some("2024-01-01".to_string()),
-            "an empty override must not widen a seeded cutoff"
-        );
-
-        let mut tools = vec![HostedTool::XSearch {
-            options: Some(XSearchOptions {
-                date_bound: Some(SearchDateBound::new(None, Some("2024-01-01".into())).unwrap()),
-            }),
-        }];
-        let direct = ToolOverrides::parse(&json!({"xSearch": {}})).unwrap();
-        let applied = apply_tool_overrides(&mut tools, Some(&direct));
-        assert_eq!(
-            applied
-                .x_search
-                .and_then(|x| x.date_bound)
-                .and_then(|b| b.to_date().map(str::to_owned)),
-            Some("2024-01-01".to_string()),
-            "an empty override leaves the seeded bound, which stays attested"
-        );
     }
 
     #[test]

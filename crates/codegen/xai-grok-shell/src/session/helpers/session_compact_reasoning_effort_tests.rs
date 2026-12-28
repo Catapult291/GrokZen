@@ -140,7 +140,6 @@ async fn compaction_request_body(
         chat_history,
         0,
         vec![],
-        vec![],
         client,
         acp::SessionId::new("reasoning-effort-test"),
         &config,

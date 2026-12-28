@@ -462,7 +462,6 @@ where
         let request = ConversationRequest {
             items: items.clone(),
             tools: vec![],
-            hosted_tools: vec![],
             json_schema: Some(response_schema()),
             max_output_tokens: Some(MAX_OUTPUT_TOKENS),
             length_policy: LengthPolicy::CompletePartial,

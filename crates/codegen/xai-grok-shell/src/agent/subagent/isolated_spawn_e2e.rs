@@ -93,7 +93,6 @@ fn spawn_ctx(parent_cwd: PathBuf) -> SubagentSpawnContext {
         todo_gate: false,
         remote_settings: None,
         laziness_debug_log: None,
-        backend_tools_enabled: true,
         respect_gitignore: false,
         path_not_found_hints: false,
         tool_params_json: Default::default(),
