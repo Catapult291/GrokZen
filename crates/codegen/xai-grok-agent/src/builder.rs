@@ -2000,6 +2000,10 @@ mod tests {
                 "[{label}] exit_plan_mode is removed and must not be advertised; got tools: {names:?}"
             );
             assert!(
+                !names.contains(&"workflow"),
+                "[{label}] workflow is removed from model toolsets and must not be advertised; got tools: {names:?}"
+            );
+            assert!(
                 names.contains(&"write"),
                 "[{label}] every pager profile has an edit tool, so write must be injected; got tools: {names:?}"
             );
@@ -2173,15 +2177,15 @@ mod tests {
         .collect()
     }
     #[tokio::test]
-    async fn top_level_session_still_receives_workflow() {
+    async fn top_level_session_does_not_advertise_workflow() {
         let names = workflow_tool_names(
             crate::prompt::context::PromptAudience::Primary,
             crate::config::AgentDefinition::default_grok_build(),
         )
         .await;
         assert!(
-            names.iter().any(|name| name == "workflow"),
-            "top-level sessions must keep workflow when the feature is enabled: {names:?}"
+            !names.iter().any(|name| name == "workflow"),
+            "top-level sessions must not advertise workflow even when the feature is enabled: {names:?}"
         );
     }
     #[tokio::test]
@@ -2231,9 +2235,15 @@ mod tests {
     }
     #[tokio::test]
     async fn child_workflow_strip_leaves_unrelated_tools() {
+        // Default presets omit workflow; an explicit custom tool_config can still opt in for the strip check.
+        let mut primary_definition = crate::config::AgentDefinition::default_grok_build();
+        primary_definition
+            .tool_config
+            .tools
+            .push((&xai_grok_tools::implementations::grok_build::WorkflowTool).into());
         let primary = workflow_tool_names(
             crate::prompt::context::PromptAudience::Primary,
-            crate::config::AgentDefinition::default_grok_build(),
+            primary_definition,
         )
         .await;
         let child = workflow_tool_names(

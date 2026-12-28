@@ -110,11 +110,6 @@ fn daemon_tool_table() -> Vec<(&'static str, Value, Class)> {
             Class::Mcp,
         ),
         ("update_goal", json!({"completed": true}), Class::Read),
-        (
-            "workflow",
-            json!({"source": {"type": "name", "name": "review"}}),
-            Class::Tool,
-        ),
         ("ask_user_question", json!({"questions": []}), Class::Read),
         ("codemode", json!({"code": "return 1"}), Class::Tool),
         ("list_agents", json!({}), Class::Tool),

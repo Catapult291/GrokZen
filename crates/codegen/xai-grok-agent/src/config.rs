@@ -258,18 +258,16 @@ pub fn toolset_for_preset(preset: &str) -> Option<ToolServerConfig> {
         .or_else(|| registered_toolset_preset(&normalized))
 }
 fn default_grok_build_toolset() -> ToolServerConfig {
-    grok_build_core_toolset_with(true)
+    grok_build_core_toolset()
 }
 fn default_agent_toolset() -> ToolServerConfig {
-    grok_build_core_toolset_with(true)
+    grok_build_core_toolset()
 }
-/// Same as the parent grok-build list, without `workflow`.
-/// The usual `general-purpose` spawn path must not add that tool and then strip it.
 fn general_purpose_toolset() -> ToolServerConfig {
-    grok_build_core_toolset_with(false)
+    grok_build_core_toolset()
 }
-fn grok_build_core_toolset_with(include_workflow: bool) -> ToolServerConfig {
-    let mut tools = vec![
+fn grok_build_core_toolset() -> ToolServerConfig {
+    let tools = vec![
         // Index-layer tools come first. `by_kind.search` is first-come, so
         // `search_code` leads (content-search templates and
         // `${{ tools.by_kind.search }}` must name the content tool).
@@ -301,9 +299,6 @@ fn grok_build_core_toolset_with(include_workflow: bool) -> ToolServerConfig {
         (&codemode::Codemode).into(),
         (&grok_build::UpdateGoalTool).into(),
     ];
-    if include_workflow {
-        tools.push((&grok_build::WorkflowTool).into());
-    }
     ToolServerConfig {
         tools,
         behavior_preset: None,
@@ -325,7 +320,6 @@ fn grok_build_concise_toolset() -> ToolServerConfig {
             (&grok_build::SchedulerListTool).into(),
             (&grok_build::MonitorTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            (&grok_build::WorkflowTool).into(),
         ],
         behavior_preset: None,
     }
@@ -354,7 +348,6 @@ pub fn grok_build_hashline_toolset(
         (&use_tool::UseTool).into(),
         (&codemode::Codemode).into(),
         (&grok_build::UpdateGoalTool).into(),
-        (&grok_build::WorkflowTool).into(),
     ]);
     ToolServerConfig {
         tools,
@@ -460,7 +453,6 @@ fn grok_build_plan_toolset() -> ToolServerConfig {
             (&use_tool::UseTool).into(),
             (&codemode::Codemode).into(),
             (&grok_build::UpdateGoalTool).into(),
-            (&grok_build::WorkflowTool).into(),
             (&grok_build::AskUserQuestionTool).into(),
         ],
         behavior_preset: None,
@@ -489,7 +481,6 @@ fn orchestrator_toolset() -> ToolServerConfig {
             (&grok_build::TodoWriteTool).into(),
             (&grok_build::AskUserQuestionTool).into(),
             (&grok_build::UpdateGoalTool).into(),
-            (&grok_build::WorkflowTool).into(),
             // Scheduling and monitoring
             (&grok_build::SchedulerCreateTool).into(),
             (&grok_build::SchedulerDeleteTool).into(),
@@ -541,7 +532,6 @@ fn grok_build_plan_no_subagents_toolset() -> ToolServerConfig {
             (&use_tool::UseTool).into(),
             (&codemode::Codemode).into(),
             (&grok_build::UpdateGoalTool).into(),
-            (&grok_build::WorkflowTool).into(),
             (&grok_build::AskUserQuestionTool).into(),
         ],
         behavior_preset: None,
@@ -575,7 +565,6 @@ fn grok_build_ask_user_toolset() -> ToolServerConfig {
             (&use_tool::UseTool).into(),
             (&codemode::Codemode).into(),
             (&grok_build::UpdateGoalTool).into(),
-            (&grok_build::WorkflowTool).into(),
             (&grok_build::AskUserQuestionTool).into(),
         ],
         behavior_preset: None,
@@ -2022,6 +2011,7 @@ mod tests {
         for excluded in [
             ToolConfig::from(&grok_build::EnterPlanModeTool).id,
             ToolConfig::from(&grok_build::ExitPlanModeTool).id,
+            ToolConfig::from(&grok_build::WorkflowTool).id,
         ] {
             assert!(
                 !full_ids.contains(excluded.as_str()),
