@@ -103,8 +103,8 @@ impl AdmissionError {
             ),
             Self::TotalAgentsLimitReached { limit } => format!(
                 "Subagent limit reached: this session has already created {limit} subagents. \
-                 Do not spawn more; collect existing results first (get_task_output / \
-                 list_agents) or reuse one with resume_from."
+                 Do not spawn more; collect existing results first (get_task_output) \
+                 or reuse one with resume_from."
             ),
         }
     }

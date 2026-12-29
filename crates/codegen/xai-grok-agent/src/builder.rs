@@ -898,6 +898,8 @@ impl AgentBuilder {
                 ensure_ask_user_question_tool(&mut tool_config);
             }
         }
+        // Default advertisement of `send_subagent_message` is removed; only explicit
+        // custom `tool_config` entries survive, subject to the kill switch and ceiling.
         let active_agent_message = xai_grok_tools::registry::types::ToolConfig::for_tool::<
             xai_grok_tools::implementations::grok_build::SendSubagentMessageTool,
         >();
@@ -909,14 +911,7 @@ impl AgentBuilder {
             || definition
                 .capability_mode
                 .is_none_or(|mode| mode.allows_tool_kind(ToolKind::ActiveAgentMessage));
-        let can_inject_active_agent_message = self.active_agent_messages_enabled
-            && within_capability_ceiling
-            && definition.inject_default_tools;
-        if can_inject_active_agent_message {
-            if !tool_config.tools.iter().any(is_active_agent_message) {
-                tool_config.tools.push(active_agent_message);
-            }
-        } else if !self.active_agent_messages_enabled || !within_capability_ceiling {
+        if !self.active_agent_messages_enabled || !within_capability_ceiling {
             tool_config
                 .tools
                 .retain(|tool| !is_active_agent_message(tool));
@@ -1606,8 +1601,8 @@ mod tests {
         assert_eq!(messaging_tool_count(Some(false), true, None).await, 0);
     }
     #[tokio::test]
-    async fn active_agent_messages_true_is_present_exactly_once() {
-        assert_eq!(messaging_tool_count(Some(true), false, None).await, 1);
+    async fn active_agent_messages_true_is_not_advertised_by_default() {
+        assert_eq!(messaging_tool_count(Some(true), false, None).await, 0);
     }
     #[tokio::test]
     async fn active_agent_messages_predeclared_is_not_duplicated() {
@@ -1633,11 +1628,16 @@ mod tests {
         ] {
             assert_eq!(
                 messaging_tool_count_for(Some(true), false, Some(ceiling), child).await,
-                1,
+                0,
                 "{ceiling:?}"
             );
+            assert_eq!(
+                messaging_tool_count_for(Some(true), true, Some(ceiling), child).await,
+                1,
+                "predeclared {ceiling:?}"
+            );
         }
-        assert_eq!(messaging_tool_count(Some(true), false, read_only).await, 1);
+        assert_eq!(messaging_tool_count(Some(true), false, read_only).await, 0);
     }
     #[tokio::test]
     async fn active_agent_messages_are_present_in_enabled_child_toolsets() {
@@ -2002,6 +2002,10 @@ mod tests {
             assert!(
                 !names.contains(&"workflow"),
                 "[{label}] workflow is removed from model toolsets and must not be advertised; got tools: {names:?}"
+            );
+            assert!(
+                !names.contains(&"list_agents") && !names.contains(&"send_subagent_message"),
+                "[{label}] list_agents and send_subagent_message are removed from model toolsets and must not be advertised; got tools: {names:?}"
             );
             assert!(
                 names.contains(&"write"),

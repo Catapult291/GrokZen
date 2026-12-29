@@ -284,7 +284,6 @@ fn grok_build_core_toolset() -> ToolServerConfig {
         kill_task_tool_config(),
         (&grok_build::TodoWriteTool).into(),
         task_output_tool_config(),
-        (&grok_build::ListAgentsTool).into(),
         wait_tasks_tool_config(),
         task_tool_config(),
         (&grok_build::MonitorTool).into(),
@@ -431,7 +430,6 @@ fn grok_build_plan_toolset() -> ToolServerConfig {
             kill_task_tool_config(),
             (&grok_build::TodoWriteTool).into(),
             task_output_tool_config(),
-            (&grok_build::ListAgentsTool).into(),
             task_tool_config(),
             (&grok_build::MonitorTool).into(),
             (&search_tool::SearchTool).into(),
@@ -1991,6 +1989,7 @@ mod tests {
             ToolConfig::from(&grok_build::SchedulerCreateTool).id,
             ToolConfig::from(&grok_build::SchedulerDeleteTool).id,
             ToolConfig::from(&grok_build::SchedulerListTool).id,
+            ToolConfig::from(&grok_build::ListAgentsTool).id,
         ] {
             assert!(
                 !full_ids.contains(excluded.as_str()),

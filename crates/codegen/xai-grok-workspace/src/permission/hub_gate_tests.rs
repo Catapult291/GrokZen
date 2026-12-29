@@ -105,7 +105,6 @@ fn daemon_tool_table() -> Vec<(&'static str, Value, Class)> {
         ("update_goal", json!({"completed": true}), Class::Read),
         ("ask_user_question", json!({"questions": []}), Class::Read),
         ("codemode", json!({"code": "return 1"}), Class::Tool),
-        ("list_agents", json!({}), Class::Tool),
         (
             "web_fetch",
             json!({"url": "https://example.com"}),
@@ -698,15 +697,9 @@ async fn an_edit_session_grant_does_not_pre_decide_a_tool() {
                 .expect("the next edit rides the session grant");
             assert_eq!(1, allow_edits.prompts(), "no second edit prompt");
             let tool_prompt = StubTransport::new(json!({"outcome": "approve"}));
-            settle_at_cwd(
-                &session,
-                "codemode",
-                "c3",
-                &other_tool,
-                Some(&tool_prompt),
-            )
-            .await
-            .expect("approved once");
+            settle_at_cwd(&session, "codemode", "c3", &other_tool, Some(&tool_prompt))
+                .await
+                .expect("approved once");
             assert_eq!(
                 Some(&json!("Run codemode")),
                 tool_prompt

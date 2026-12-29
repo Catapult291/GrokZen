@@ -376,7 +376,7 @@ pub(crate) async fn run_shell_child(
         session_running,
         agent_address,
         spawner_session_id: _,
-        sibling_roster,
+        sibling_roster: _,
     } = run;
     let is_wake = wake_origin.is_some();
     let (wake_message_source, wake_message_id) = match wake_origin {
@@ -1316,23 +1316,6 @@ pub(crate) async fn run_shell_child(
             .is_none_or(|mode| mode.allows_tool_kind(ToolKind::ActiveAgentMessage));
     if !active_agent_messages_enabled {
         drop(agent_message_sender.take());
-    }
-    if active_agent_messages_enabled && let Some(body) = definition.prompt_body.as_mut() {
-        body.push_str(
-            "\n\n<agent-roster>\n\
-             You run in a session shared with other agents. Message the main agent with \
-             `subagent_id: \"parent\"`.",
-        );
-        if !sibling_roster.is_empty() {
-            body.push_str("\nNamed siblings you may message:");
-            for sibling in &sibling_roster {
-                body.push_str(&format!(
-                    "\n- {} — {} ({})",
-                    sibling.id, sibling.label, sibling.subagent_type
-                ));
-            }
-        }
-        body.push_str("\n</agent-roster>");
     }
     let task_output_budget = request
         .runtime_overrides
