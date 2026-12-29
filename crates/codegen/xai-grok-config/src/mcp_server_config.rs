@@ -219,7 +219,7 @@ pub struct McpServerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expose_image_base64: Option<bool>,
     /// Codemode Phase 2: how this server's tools reach the model
-    /// (`"direct"` | `"deferred"` | `"codemode_only"` | `"hidden"`).
+    /// (`"direct"` | `"deferred"` | `"codemode_only"` (treated as deferred) | `"hidden"`).
     /// `None` keeps the global `[toolset.codemode] mode` default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_exposure: Option<crate::mcp_exposure::McpToolExposure>,

@@ -35,6 +35,5 @@ mod tool_feature_names_tests;
 pub fn extra_write_qualified_ids() -> Vec<String> {
     Vec::new()
 }
-pub use codemode::{CODEMODE_NAME, Codemode, CodemodeParams};
 pub use search_tool::{SEARCH_TOOL_NAME, SearchTool};
 pub use use_tool::{USE_TOOL_NAME, UseTool, UseToolInput};

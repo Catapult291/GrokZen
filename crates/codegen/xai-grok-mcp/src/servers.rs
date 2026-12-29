@@ -1470,8 +1470,8 @@ pub struct McpTool {
 
 /// Data needed to register an MCP tool via `register_erased()`.
 /// **Exposure** decides how the model reaches the tool: `Direct` (default, or `["model", "app"]`
-/// meta) is advertised from turn one; `Deferred` is reachable via `search_tool` first; `CodemodeOnly`
-/// is reachable only inside a codemode script; `Hidden` (`["app"]` only) is never registered — a
+/// meta) is advertised from turn one; `Deferred` (and legacy `CodemodeOnly`) is reachable via
+/// `search_tool` + `use_tool`; `Hidden` (`["app"]` only) is never registered — a
 /// UI-only action surfaced to the frontend via `x.ai/mcp/tools_changed` notifications, callable
 /// via `x.ai/mcp/call`.
 pub struct McpToolRegistration {

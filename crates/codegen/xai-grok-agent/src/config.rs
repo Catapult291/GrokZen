@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use strum::{AsRefStr, Display, EnumIter, EnumString, IntoStaticStr};
 use xai_grok_tools::implementations::astrolabe;
-use xai_grok_tools::implementations::codemode;
 use xai_grok_tools::implementations::codex;
 use xai_grok_tools::implementations::grok_build;
 use xai_grok_tools::implementations::grok_build_concise;
@@ -289,7 +288,6 @@ fn grok_build_core_toolset() -> ToolServerConfig {
         (&grok_build::MonitorTool).into(),
         (&search_tool::SearchTool).into(),
         (&use_tool::UseTool).into(),
-        (&codemode::Codemode).into(),
         (&grok_build::UpdateGoalTool).into(),
     ];
     ToolServerConfig {
@@ -333,7 +331,6 @@ pub fn grok_build_hashline_toolset(
         (&grok_build::MonitorTool).into(),
         (&search_tool::SearchTool).into(),
         (&use_tool::UseTool).into(),
-        (&codemode::Codemode).into(),
         (&grok_build::UpdateGoalTool).into(),
     ]);
     ToolServerConfig {
@@ -364,7 +361,6 @@ fn codex_toolset() -> ToolServerConfig {
             task_output_tool_config(),
             (&search_tool::SearchTool).into(),
             (&use_tool::UseTool).into(),
-            (&codemode::Codemode).into(),
         ],
         behavior_preset: None,
     }
@@ -434,7 +430,6 @@ fn grok_build_plan_toolset() -> ToolServerConfig {
             (&grok_build::MonitorTool).into(),
             (&search_tool::SearchTool).into(),
             (&use_tool::UseTool).into(),
-            (&codemode::Codemode).into(),
             (&grok_build::UpdateGoalTool).into(),
             (&grok_build::AskUserQuestionTool).into(),
         ],
@@ -459,7 +454,6 @@ fn orchestrator_toolset() -> ToolServerConfig {
             // Skills and MCP
             (&search_tool::SearchTool).into(),
             (&use_tool::UseTool).into(),
-            (&codemode::Codemode).into(),
             // Planning and user interaction
             (&grok_build::TodoWriteTool).into(),
             (&grok_build::AskUserQuestionTool).into(),
@@ -507,7 +501,6 @@ fn grok_build_plan_no_subagents_toolset() -> ToolServerConfig {
             (&grok_build::MonitorTool).into(),
             (&search_tool::SearchTool).into(),
             (&use_tool::UseTool).into(),
-            (&codemode::Codemode).into(),
             (&grok_build::UpdateGoalTool).into(),
             (&grok_build::AskUserQuestionTool).into(),
         ],
@@ -537,7 +530,6 @@ fn grok_build_ask_user_toolset() -> ToolServerConfig {
             (&grok_build::MonitorTool).into(),
             (&search_tool::SearchTool).into(),
             (&use_tool::UseTool).into(),
-            (&codemode::Codemode).into(),
             (&grok_build::UpdateGoalTool).into(),
             (&grok_build::AskUserQuestionTool).into(),
         ],
@@ -1997,14 +1989,12 @@ mod tests {
             );
         }
     }
-    /// Regression: every toolset that ships `search_tool`/`use_tool` must also ship `codemode`.
-    /// The default session agent is `grok-build-plan` (model `agentType` metadata), so omitting
-    /// codemode there made the meta-tool invisible in production despite being registered in
-    /// `grok_build_core_toolset` (handoff §26; measured gap 2026-10-18).
+    /// Every MCP-capable preset ships `search_tool`/`use_tool` and never ships `codemode`.
     #[test]
-    fn search_use_toolsets_also_ship_codemode() {
-        let codemode_id = ToolConfig::from(&codemode::Codemode).id;
-        let has = |cfg: &ToolServerConfig| cfg.tools.iter().any(|t| t.id == codemode_id);
+    fn search_use_toolsets_ship_search_and_use_without_codemode() {
+        let search_id = ToolConfig::from(&search_tool::SearchTool).id;
+        let use_id = ToolConfig::from(&use_tool::UseTool).id;
+        let has = |cfg: &ToolServerConfig, id: &str| cfg.tools.iter().any(|t| t.id == id);
         let named = |name: &str| toolset_for_preset(name).expect("known preset");
         for (label, cfg) in [
             ("grok-build", named("grok-build")),
@@ -2021,7 +2011,12 @@ mod tests {
             ("hashline", grok_build_hashline_toolset(Vec::new())),
             ("orchestrator", orchestrator_toolset()),
         ] {
-            assert!(has(&cfg), "{label} must ship `{codemode_id}`");
+            assert!(has(&cfg, &search_id), "{label} must ship `{search_id}`");
+            assert!(has(&cfg, &use_id), "{label} must ship `{use_id}`");
+            assert!(
+                !has(&cfg, "GrokBuild:codemode"),
+                "{label} must not ship codemode"
+            );
         }
     }
     /// Exhaustive match, so adding a new `BuiltinAgentName` won't compile until classified.

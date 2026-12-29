@@ -656,8 +656,7 @@ impl DeclaredMcpTools {
 }
 /// Codemode Phase 2: resolved exposure per qualified MCP tool name
 /// (`server__tool`), republished by the shell on every MCP snapshot refresh.
-/// `search_tool` reads it to gate declarations; `use_tool` / codemode read it
-/// to enforce the codemode-only routing lane. Tools missing from the map
+/// `search_tool` and `use_tool` read it to gate declarations. Tools missing from the map
 /// behave as `Direct` (historical behavior). Session-scoped, not persisted.
 #[derive(Debug, Clone, Default)]
 pub struct McpToolExposures(

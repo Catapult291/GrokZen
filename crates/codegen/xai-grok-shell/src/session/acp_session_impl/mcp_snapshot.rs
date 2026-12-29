@@ -307,8 +307,7 @@ impl SnapshotRefresher {
                     ));
                     // Codemode Phase 2: publish the routing map and pre-declare `Direct`
                     // tools so they are advertised from turn one without a search round-trip.
-                    // `Deferred` / `CodemodeOnly` stay undeclared: the former activates on a
-                    // search_tool hit, the latter is only reachable inside a codemode script.
+                    // `Deferred` stays undeclared until a `search_tool` hit activates it.
                     resources.insert(exposure_map);
                     // Same critical section as the publications above: `search_tool` and
                     // `use_tool` read under the bridge's resource lock.

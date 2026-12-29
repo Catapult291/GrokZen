@@ -787,10 +787,6 @@ impl ToolRegistryBuilder {
                 crate::implementations::use_tool::UseToolParams,
             >();
         b.register_with_params::<
-                crate::implementations::codemode::Codemode,
-                crate::implementations::codemode::CodemodeParams,
-            >();
-        b.register_with_params::<
                 grok_build_concise::ReadFileConciseTool,
                 grok_build::read_file::ReadFileParams,
             >();
@@ -1606,37 +1602,6 @@ impl FinalizedToolset {
                     .clone()
                     .unwrap_or_else(|| t.definition.clone())
             })
-            .collect()
-    }
-    /// Codemode Phase 2: namespace catalog of the currently registered MCP
-    /// tools, grouped by server name (the `__` prefix heuristic, same as the
-    /// builtin/MCP split above). Feeds the codemode description's inline
-    /// namespace listing; computed fresh on every definition build so
-    /// `xai/mcp/tools_changed` register/unregister cycles are reflected.
-    pub fn mcp_namespace_catalog(&self) -> Vec<crate::implementations::codemode::CatalogServer> {
-        use crate::implementations::codemode::{CatalogServer, catalog_tool};
-        const MCP_TOOL_NAME_DELIMITER: &str = "__";
-        let tools = self.tools.read();
-        let mut servers: std::collections::BTreeMap<String, Vec<_>> = Default::default();
-        for t in tools.iter() {
-            let Some((server, tool)) = t.client_name.split_once(MCP_TOOL_NAME_DELIMITER) else {
-                continue;
-            };
-            if tool.is_empty() {
-                continue;
-            }
-            servers
-                .entry(server.to_string())
-                .or_default()
-                .push(catalog_tool(
-                    tool.to_string(),
-                    t.definition.function.description.as_deref(),
-                    &t.definition.function.parameters,
-                ));
-        }
-        servers
-            .into_iter()
-            .map(|(name, tools)| CatalogServer { name, tools })
             .collect()
     }
     /// Get the resolved contract version for a tool by its client-facing name. Returns `None` if
@@ -4363,16 +4328,14 @@ mod tests {
                 .all(|d| !d.function.name.contains("__"))
         );
     }
-    /// §6-4 (codemode acceptance): codemode ships in the model-visible builtin
-    /// set while MCP tools stay hidden behind search/use even when codemode
-    /// itself is present.
+    /// `search_tool` and `use_tool` ship in the model-visible builtin set while
+    /// undeclared MCP tools stay hidden.
     #[tokio::test]
-    async fn tool_definitions_builtins_only_lists_codemode_and_hides_mcp() {
+    async fn tool_definitions_builtins_only_lists_search_and_use_and_hides_mcp() {
         let tmp = TempDir::new().unwrap();
         let builder = ToolRegistryBuilder::new();
         let config = ToolServerConfig {
             tools: vec![
-                ToolConfig::for_tool::<crate::implementations::codemode::Codemode>(),
                 ToolConfig::for_tool::<crate::implementations::use_tool::UseTool>(),
                 ToolConfig::for_tool::<crate::implementations::search_tool::SearchTool>(),
             ],
@@ -4391,10 +4354,6 @@ mod tests {
             .unwrap();
         let builtins = toolset.tool_definitions_builtins_only(None);
         let names: Vec<&str> = builtins.iter().map(|d| d.function.name.as_str()).collect();
-        assert!(
-            names.contains(&"codemode"),
-            "codemode must be model-visible; got {names:?}"
-        );
         assert!(names.contains(&"search_tool") && names.contains(&"use_tool"));
         for def in &builtins {
             assert!(

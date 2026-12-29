@@ -4741,10 +4741,6 @@ impl MvpAgent {
         let tool_params_json = crate::session::agent_rebuild::ResolvedToolParamsJson {
             bash: Some(bash_params_json),
             ask_user_question: ask_user_question_params_json,
-            codemode: {
-                let cfg = self.cfg.borrow();
-                Some(cfg.toolset.codemode.to_params_json())
-            },
         };
         let managed_mcp_proxy_url = self.cfg.borrow().endpoints.proxy_url();
         let init_meta = self

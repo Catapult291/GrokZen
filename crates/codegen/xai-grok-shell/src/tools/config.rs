@@ -153,8 +153,11 @@ impl WebFetchToolConfig {
     }
 }
 
-/// User configurable sandbox limits for the codemode meta-tool (`[toolset.codemode]`).
-/// `None` fields keep the engine defaults (30s / 64 MiB / 64 host calls / concurrency 4 / 256 KiB return).
+/// `[toolset.codemode]` config section. MCP exposure routing (`mode`,
+/// `direct_servers`, `default_exposure`, `exposure`) is read directly from the
+/// effective config by `mcp_exposure_policy`; the former sandbox limit fields
+/// (`timeout_secs`, `inline_budget`, etc.) are retained as accepted no-op keys
+/// so existing user configs do not trigger unknown-key schema warnings.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CodemodeToolConfig {
@@ -168,15 +171,14 @@ pub struct CodemodeToolConfig {
     pub max_concurrency: Option<usize>,
     /// Return-value budget (KiB); larger values are truncated.
     pub max_return_kb: Option<usize>,
-    /// codemode 描述的命名空间清单 token 预算（约 4 bytes/token，缺省 3000）。
-    /// 预算装不下的 server 只列一行「server 名 + 工具数 + searchTool 现查」。
+    /// 兼容保留的旧 codemode 描述预算键，codemode 工具移除后不再生效。
     pub inline_budget: Option<u64>,
-    /// Codemode Phase 2: MCP tool routing (`adaptive` | `only` | `off`).
-    /// `only` trims every local MCP tool to the codemode lane; `off` keeps the
-    /// historical direct-call behavior and ignores per-server exposure config.
+    /// MCP tool routing (`adaptive` | `only` | `off`). `only` defers all
+    /// non-whitelisted local MCP tools to `search_tool` + `use_tool`; `off`
+    /// keeps the historical direct-call behavior and ignores exposure config.
     pub mode: Option<xai_grok_config::CodemodeMcpMode>,
-    /// 热工具白名单：这些 server 的工具保持 Direct——`mode = "only"` 下豁免 codemode
-    /// 降级；`default_exposure = "deferred"`（含编译内缺省）下豁免延迟声明。
+    /// 热工具白名单：这些 server 的工具保持 Direct——`mode = "only"` 下豁免延迟
+    /// 声明降级；`default_exposure = "deferred"`（含编译内缺省）下同样豁免。
     /// 编译内缺省预置 `["exa", "tavily"]`（内置轻量搜索通道）；显式声明本键
     /// （含 `[]`）整体替换预置。
     pub direct_servers: Option<Vec<String>>,
@@ -186,43 +188,11 @@ pub struct CodemodeToolConfig {
     /// 字段只为让 `[toolset.codemode]` 的 schema 认识它（否则 `inspect` 报 unknown
     /// key）；`String` 而非枚举，保持「未知值回落编译内缺省」的容错。
     pub default_exposure: Option<String>,
-    /// 全局暴露映射：server 名 → `"direct" | "deferred" | "codemode_only" | "hidden"`。
+    /// 全局暴露映射：server 名 → `"direct" | "deferred" | "codemode_only"（按 deferred 处理） | "hidden"`。
     /// 作用于任何配置来源的 server——尤其是 `~/.claude.json` 等兼容来源（它们
     /// 没有 `[mcp_servers.<x>]` 条目，per-server `tool_exposure` 查不到）。
     /// per-server 配置优先；`[toolset.codemode] mode = "off"` 时整体忽略。
     pub exposure: Option<std::collections::HashMap<String, xai_grok_config::McpToolExposure>>,
-}
-
-impl CodemodeToolConfig {
-    /// Serialize the configured (non-`None`) fields into the params map merged
-    /// onto `GrokBuild:codemode` by the agent builder.
-    pub(crate) fn to_params_json(&self) -> serde_json::Map<String, serde_json::Value> {
-        let mut map = serde_json::Map::new();
-        if let Some(v) = self.timeout_secs {
-            map.insert("timeout_secs".into(), v.into());
-        }
-        if let Some(v) = self.memory_mb {
-            map.insert("memory_mb".into(), v.into());
-        }
-        if let Some(v) = self.max_host_calls {
-            map.insert("max_host_calls".into(), v.into());
-        }
-        if let Some(v) = self.max_concurrency {
-            map.insert("max_concurrency".into(), v.into());
-        }
-        if let Some(v) = self.max_return_kb {
-            map.insert("max_return_kb".into(), v.into());
-        }
-        if let Some(v) = self.inline_budget {
-            map.insert("inline_budget".into(), v.into());
-        }
-        if let Some(v) = self.mode {
-            if let Ok(json) = serde_json::to_value(v) {
-                map.insert("mode".into(), json);
-            }
-        }
-        map
-    }
 }
 
 /// This is the *shell-side* config that holds sampling-level settings.
@@ -235,7 +205,7 @@ pub struct ShellToolsetConfig {
     pub web_fetch: WebFetchToolConfig,
     #[serde(default)]
     pub ask_user_question: AskUserQuestionToolConfig,
-    /// `[toolset.codemode]` sandbox limits for the codemode meta-tool.
+    /// `[toolset.codemode]` MCP exposure routing and legacy compatibility keys.
     #[serde(default)]
     pub codemode: CodemodeToolConfig,
     /// Which file-operation toolset to use: `"standard"` (default) or `"hashline"`.
@@ -429,15 +399,6 @@ impl FileToolset {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn codemode_inline_budget_flows_into_params_json() {
-        let mut config = CodemodeToolConfig::default();
-        assert!(config.to_params_json().get("inline_budget").is_none());
-        config.inline_budget = Some(1500);
-        let params = config.to_params_json();
-        assert_eq!(params.get("inline_budget"), Some(&serde_json::json!(1500)));
-    }
 
     #[test]
     fn file_toolset_default_is_standard() {

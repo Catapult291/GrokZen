@@ -287,9 +287,8 @@ impl xai_tool_runtime::Tool for SearchTool {
         // Codemode Phase 1: declare every returned non-gateway tool so the model can call it
         // directly by `server__tool` name on later turns. Gateway-indexed tools are excluded —
         // they dispatch through the managed gateway, which direct model calls cannot reach.
-        // Codemode Phase 2: `codemode_only` tools stay on the codemode lane — a search hit
-        // must not activate them for direct calls. `hidden` tools never appear in the index
-        // at all (they are not registered), so only `codemode_only` needs filtering here.
+        // `hidden` tools never appear in the index (they are not registered), and
+        // non-declareable exposures (e.g. `Hidden`) stay filtered here.
         use crate::types::resources::McpToolExposures;
         let exposures = resources.lock().await.get::<McpToolExposures>().cloned();
         let declareable: Vec<String> = snapshot
@@ -574,11 +573,10 @@ mod tests {
         );
     }
 
-    /// Codemode Phase 2: a `codemode_only` tool stays on the codemode lane —
-    /// a search hit must not declare it for direct calls. `direct` tools in
-    /// the same result set still declare.
+    /// Legacy `codemode_only` tools are treated as `deferred`: a search hit
+    /// declares them for direct calls alongside `direct` tools.
     #[tokio::test]
-    async fn search_tool_skips_codemode_only_hits_when_declaring() {
+    async fn search_tool_declares_legacy_codemode_only_hits() {
         let resources = crate::types::resources::Resources::default().into_shared();
         resources
             .lock()
@@ -644,8 +642,8 @@ mod tests {
             declared
         );
         assert!(
-            !declared.contains("grafana__SearchDashboards"),
-            "codemode_only tool must stay off the direct lane; got {:?}",
+            declared.contains("grafana__SearchDashboards"),
+            "legacy codemode_only tool must be declared on search hit; got {:?}",
             declared
         );
     }

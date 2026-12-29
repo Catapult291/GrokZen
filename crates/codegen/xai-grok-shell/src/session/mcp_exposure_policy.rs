@@ -1,7 +1,7 @@
-//! Codemode Phase 2: MCP tool exposure policy resolution.
+//! MCP tool exposure policy resolution.
 //!
 //! Resolves the per-qualified-tool exposure map that routes MCP tools between
-//! the direct-call lane and the codemode lane:
+//! the direct-call lane and the deferred `search_tool` + `use_tool` lane.
 //!
 //! 1. Protocol meta wins: a tool advertising `_meta.ui.visibility` without
 //!    `"model"` is `Hidden` (app-only), regardless of config.
@@ -13,11 +13,11 @@
 //!    any exposure string) applies to a server whatever its config source —
 //!    the route for compat-source servers like `~/.claude.json` imports.
 //! 4. Global `[toolset.codemode] mode`:
-//!    - `adaptive` (default): no global trimming; tools without per-server
-//!      config keep `Direct`, except `direct_servers` whitelisting in `only`
-//!      mode.
-//!    - `only`: every local MCP tool becomes `CodemodeOnly` — the model's only
-//!      path to MCP tools is a codemode script.
+//!    - `adaptive` (default): no global trimming; per-server / global-map
+//!      entries apply and uncovered tools fall to `default_exposure`.
+//!    - `only`: every local MCP tool outside `direct_servers` becomes
+//!      `Deferred` behind `search_tool` + `use_tool` (the `codemode` tool was
+//!      removed; legacy `codemode_only` values normalize to `Deferred`).
 //!    - `off`: historical behavior; per-server exposure config is ignored.
 //! 5. Global `[toolset.codemode] default_exposure`: the fallback routing for
 //!    registered tools no explicit entry above covers — `"deferred"` keeps
@@ -197,9 +197,9 @@ pub(crate) fn expand_exposure_overrides(
     }
 
     if mode == CodemodeMcpMode::Only {
-        // Global demotion: every locally registered MCP tool routes through
-        // codemode unless the per-server config, protocol meta, or the
-        // `direct_servers` hot-tools whitelist said otherwise.
+        // Global deferral: every locally registered MCP tool outside the
+        // `direct_servers` whitelist routes through `search_tool` + `use_tool`
+        // (unless an explicit per-server / global-map entry already applied).
         let server_of = |qualified: &str| {
             qualified
                 .split_once(xai_grok_mcp::servers::MCP_TOOL_NAME_DELIMITER)
@@ -211,7 +211,7 @@ pub(crate) fn expand_exposure_overrides(
             let exposure = if whitelisted {
                 McpToolExposure::Direct
             } else {
-                McpToolExposure::CodemodeOnly
+                McpToolExposure::Deferred
             };
             overrides.entry(name.clone()).or_insert(exposure);
         }
@@ -242,6 +242,14 @@ pub(crate) fn expand_exposure_overrides(
                     section.default_exposure
                 },
             );
+        }
+    }
+
+    // Legacy `codemode_only` (per-server or global exposure map) behaves as
+    // `Deferred` now that the `codemode` tool has been removed.
+    for exposure in overrides.values_mut() {
+        if *exposure == McpToolExposure::CodemodeOnly {
+            *exposure = McpToolExposure::Deferred;
         }
     }
 
@@ -389,7 +397,7 @@ tool_exposure = "codemode_only"
         let resolved = expand_exposure_overrides(&section, &state, Path::new("."));
         assert_eq!(
             resolved.get("jadx-headless-mcp__status"),
-            Some(&McpToolExposure::CodemodeOnly)
+            Some(&McpToolExposure::Deferred)
         );
     }
 
@@ -593,8 +601,8 @@ default_exposure = "codemode_only"
             expand_exposure_overrides(&section, &state.try_lock().unwrap(), Path::new("."));
         assert_eq!(
             resolved.get("linear__save_issue"),
-            Some(&McpToolExposure::CodemodeOnly),
-            "explicit global-map entry outranks the default fill"
+            Some(&McpToolExposure::Deferred),
+            "explicit global-map entry outranks the default fill (codemode_only normalized to deferred)"
         );
     }
 
@@ -619,8 +627,8 @@ default_exposure = "codemode_only"
             expand_exposure_overrides(&section, &state.try_lock().unwrap(), project.path());
         assert_eq!(
             resolved.get("linear__save_issue"),
-            Some(&McpToolExposure::CodemodeOnly),
-            "per-server tool_exposure outranks the default fill"
+            Some(&McpToolExposure::Deferred),
+            "per-server tool_exposure outranks the default fill (codemode_only normalized to deferred)"
         );
     }
 
@@ -639,6 +647,32 @@ default_exposure = "codemode_only"
         assert!(
             resolved.is_empty(),
             "`off` must ignore default_exposure too; got {resolved:?}"
+        );
+    }
+
+    #[test]
+    fn only_mode_defers_non_whitelisted_tools() {
+        let state = mcp_state_with(
+            vec![stdio_server("jadx"), stdio_server("exa")],
+            &[
+                ("jadx__status", McpToolExposure::Direct),
+                ("exa__web_search", McpToolExposure::Direct),
+            ],
+        );
+        let mut section = test_section(&[]);
+        section.mode = CodemodeMcpMode::Only;
+        section.direct_servers = vec!["exa".to_string()];
+        let resolved =
+            expand_exposure_overrides(&section, &state.try_lock().unwrap(), Path::new("."));
+        assert_eq!(
+            resolved.get("jadx__status"),
+            Some(&McpToolExposure::Deferred),
+            "`only` must route non-whitelisted tools to the deferred search/use lane"
+        );
+        assert_eq!(
+            resolved.get("exa__web_search"),
+            Some(&McpToolExposure::Direct),
+            "`only` must keep `direct_servers` whitelisted tools direct"
         );
     }
 }

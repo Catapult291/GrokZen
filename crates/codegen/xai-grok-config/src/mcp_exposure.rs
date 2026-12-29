@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 /// then the per-server `tool_exposure` config, then the global
 /// `[toolset.codemode.exposure]` map, then the `[toolset.codemode]
 /// default_exposure` fallback (`direct` | `deferred`), then the global
-/// `[toolset.codemode] mode` (`only` demotes everything to codemode-only,
+/// `[toolset.codemode] mode` (`only` defers everything not whitelisted,
 /// `off` ignores all trimming).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,9 +27,9 @@ pub enum McpToolExposure {
     /// Not advertised; a `search_tool` hit activates it for direct calls
     /// (session-scoped `DeclaredMcpTools`).
     Deferred,
-    /// Reachable only inside a codemode script (`tools.useTool`); direct
-    /// model calls are rejected. Never declared, so `search_tool` hits do
-    /// not advertise it either.
+    /// Legacy `codemode_only` config value (the `codemode` tool was removed).
+    /// Treated like `Deferred`: searchable, declareable, and callable via
+    /// `search_tool` + `use_tool`.
     CodemodeOnly,
     /// Fully hidden: not registered, not indexed, not dispatchable.
     Hidden,
@@ -39,9 +39,9 @@ impl McpToolExposure {
     /// Whether a `search_tool` hit may declare this tool for direct calls.
     /// `Direct` tools are already model-visible; `Deferred` tools are the
     /// activation target: a search hit declares them (session-scoped
-    /// `DeclaredMcpTools`). `CodemodeOnly` stays on the codemode lane.
+    /// `DeclaredMcpTools`). Legacy `CodemodeOnly` is declareable as well.
     pub fn is_declareable(self) -> bool {
-        matches!(self, Self::Direct | Self::Deferred)
+        !matches!(self, Self::Hidden)
     }
 
     /// Whether the tool must be registered on the tool bridge at all.
@@ -58,8 +58,8 @@ impl McpToolExposure {
 ///   applies, whitelisted `direct_servers` stay direct, everything else falls
 ///   to the `[toolset.codemode] default_exposure` fallback (compiled-in:
 ///   `deferred`). No global trimming.
-/// - `only`: every local MCP tool routes through codemode (whitelist exempts);
-///   the model's only path to MCP tools is a codemode script.
+/// - `only`: every local MCP tool outside `direct_servers` defers behind
+///   `search_tool` + `use_tool` (the `codemode` tool has been removed).
 /// - `off`: historical behavior — all trimming disabled, per-server exposure
 ///   config ignored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -109,10 +109,10 @@ mod tests {
     }
 
     #[test]
-    fn hidden_and_codemode_only_are_not_declareable() {
+    fn hidden_is_not_declareable_and_legacy_codemode_only_is() {
         assert!(McpToolExposure::Direct.is_declareable());
         assert!(McpToolExposure::Deferred.is_declareable());
-        assert!(!McpToolExposure::CodemodeOnly.is_declareable());
+        assert!(McpToolExposure::CodemodeOnly.is_declareable());
         assert!(McpToolExposure::Deferred.is_registerable());
         assert!(McpToolExposure::CodemodeOnly.is_registerable());
         assert!(!McpToolExposure::Hidden.is_registerable());

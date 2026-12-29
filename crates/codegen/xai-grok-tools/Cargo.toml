@@ -18,7 +18,6 @@ async-openai = { workspace = true }
 xai-tty-utils = { workspace = true }
 xai-grok-astrolabe = { workspace = true }
 xai-grok-auth = { workspace = true }
-xai-grok-codemode = { path = "../xai-grok-codemode" }
 xai-grok-config = { path = "../xai-grok-config" }
 xai-grok-telemetry = { workspace = true }
 xai-grok-permission-rules = { workspace = true }
