@@ -1,32 +1,12 @@
 [
   {
     "category": "fixes",
-    "description": "**Subagent overlays** no longer stay stuck showing \"Cancelling\" after the child turn ends.",
-    "breaking_change": false
-  },
-  {
-    "category": "features",
-    "description": "**Long agent replies** in prompt-suggestion transcripts are no longer cut off mid-sentence.",
-    "breaking_change": false
-  },
-  {
-    "category": "features",
-    "description": "**read_file** on skill and instruction files can now be configured per deployment.",
-    "breaking_change": false
-  },
-  {
-    "category": "features",
-    "description": "**Pasted images** survive yank/undo/history recall and the user is notified when any cannot be sent.",
+    "description": "**Codemode removal** — Removed the codemode meta-tool and QuickJS sandbox; MCP tools now go through `search_tool` / `use_tool`.",
     "breaking_change": false
   },
   {
     "category": "fixes",
-    "description": "**Long quoted arguments** in permission prompts now wrap instead of clipping.",
-    "breaking_change": false
-  },
-  {
-    "category": "fixes",
-    "description": "**Fixed tool-calling errors** by sending inline-only use_tool schema.",
+    "description": "**Astrolabe tools** — Limited Astrolabe tools to `search_code` and `find_symbol`.",
     "breaking_change": false
   }
 ]

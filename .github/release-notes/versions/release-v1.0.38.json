@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "tag": "release-v1.0.38",
+  "prerelease": false,
+  "previous_tag": "release-v1.0.37",
+  "community": [
+    {
+      "text": "移除 codemode 元工具与 QuickJS 沙箱，MCP 统一走 search_tool/use_tool。",
+      "commits": [
+        "c448147fe4c1233522f09ec3e1995c2d7d45b77d"
+      ]
+    },
+    {
+      "text": "精简 Astrolabe 工具投放，仅保留 search_code 与 find_symbol。",
+      "commits": [
+        "c8f52d7bae92584853655a4b28ab77999e3c22bf"
+      ]
+    }
+  ],
+  "upstream": []
+}
