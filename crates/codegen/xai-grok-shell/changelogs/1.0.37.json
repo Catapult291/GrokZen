@@ -1,27 +1,12 @@
 [
   {
     "category": "fixes",
-    "description": "**Mermaid flowcharts** with complex labels or large sizes now render and open correctly.",
+    "description": "**Hosted search tools** — Removed the hosted `web_search` / `x_search` request-side tool pipeline so hosted search tools are no longer advertised to the model.",
     "breaking_change": false
   },
   {
     "category": "fixes",
-    "description": "**`/context`** legend now shows accurate percentages that always add up to 100%.",
-    "breaking_change": false
-  },
-  {
-    "category": "fixes",
-    "description": "**Pressing `y`** on a queue row now copies the prompt text to the clipboard.",
-    "breaking_change": false
-  },
-  {
-    "category": "fixes",
-    "description": "**`/model`** effort picker now defaults to the model's recommended effort level.",
-    "breaking_change": false
-  },
-  {
-    "category": "fixes",
-    "description": "**Bash commands** using quoted filename variables now respect configured permission rules instead of always prompting.",
+    "description": "**Default tool surface** — Stopped advertising plan-mode toggles, `workflow`, local scheduler tools, `list_agents`, and `send_subagent_message` by default.",
     "breaking_change": false
   }
 ]

@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "tag": "release-v1.0.37",
+  "prerelease": false,
+  "previous_tag": "release-v1.0.36",
+  "community": [
+    {
+      "text": "移除托管 web_search / x_search 请求侧工具链路，不再向模型声明托管搜索工具。",
+      "commits": [
+        "b13f332ea7ad327676286055068c0f805dbd2915"
+      ]
+    },
+    {
+      "text": "精简默认工具投放，不再默认提供计划模式切换、workflow、本地定时器及 list_agents、send_subagent_message 工具。",
+      "commits": [
+        "b5ee9ed950069d99dd01243dac275073d052dbfa",
+        "a0f358a7c68ca218657456c4d50fd1e9bfb5669f",
+        "248a63fca9aaebad091e98025a361c241fa706d9",
+        "b0b6a52f03fc14bac07bc39410633695d67a5615"
+      ]
+    }
+  ],
+  "upstream": []
+}
