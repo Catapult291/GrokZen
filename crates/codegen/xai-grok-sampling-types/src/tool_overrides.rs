@@ -185,7 +185,6 @@ impl WebSearchOptions {
         }
         Ok(())
     }
-
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
