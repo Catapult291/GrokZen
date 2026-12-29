@@ -351,7 +351,9 @@ impl SessionActor {
     }
 
     /// Hosted search tools were removed; no applied tool overrides are echoed.
-    pub(crate) fn effective_tool_overrides(&self) -> Option<xai_grok_sampling_types::ToolOverrides> {
+    pub(crate) fn effective_tool_overrides(
+        &self,
+    ) -> Option<xai_grok_sampling_types::ToolOverrides> {
         None
     }
 

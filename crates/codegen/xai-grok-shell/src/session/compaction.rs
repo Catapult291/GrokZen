@@ -1068,11 +1068,8 @@ impl SessionActor {
         }
         let sampling_config = self.reconstruct_full_config().await;
         let sampling_client = self.prepare_chat_completion(false).await?;
-        let effective_tool_defs: Vec<xai_grok_sampling_types::ToolDefinition> = self
-            .prepare_tool_definitions()
-            .await
-            .into_iter()
-            .collect();
+        let effective_tool_defs: Vec<xai_grok_sampling_types::ToolDefinition> =
+            self.prepare_tool_definitions().await.into_iter().collect();
         let compaction_tool_tokens =
             xai_chat_state::estimate_tool_definitions_tokens(&effective_tool_defs);
         let compaction_tools: Vec<xai_grok_sampling_types::ToolSpec> = effective_tool_defs
