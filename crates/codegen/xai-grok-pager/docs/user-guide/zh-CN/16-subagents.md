@@ -65,7 +65,7 @@ enabled = false
 | 类型 | 选择场景 | 工具集 | 默认 effort / max_turns |
 | --- | --- | --- | --- |
 | `general-purpose` | 研究与实现混合、跨多步的任务；不确定选哪个时的默认值。 | 全部工具（读写、执行、搜索、网页、计划）。 | 继承会话 / 40 |
-| `explore` | 只做调查：找文件、读代码、追调用链，不修改任何文件。 | 只读：读文件、列目录、`search_code`、`resolve_context`、`find_symbol`、`find_references`、`goto_definition`、`get_diagnostics`；无 shell。 | `low` / 12 |
+| `explore` | 只做调查：找文件、读代码、追调用链，不修改任何文件。 | 只读：读文件、列目录、`search_code`、`find_symbol`；无 shell。 | `low` / 12 |
 | `plan` | 需要实现设计：探索代码并产出分步方案。 | 只读工具加 `todo_write`；无 shell、无编辑。 | `medium` / 20 |
 | `implementer` | 要实现并自测：改代码、跑测试、构建或静态检查。 | 完整的读写执行工具集（不含 workflow）。 | 继承会话 / 40 |
 

@@ -65,7 +65,7 @@ Built-in types can be selected by name. An omitted `subagent_type` still means `
 | Type | Pick it for | Toolset | Default effort / max_turns |
 | --- | --- | --- | --- |
 | `general-purpose` | Mixed research and implementation, multi-step tasks; the default when unsure. | All tools (read/write, execute, search, web, plan). | Inherit session / 40 |
-| `explore` | Investigation only: find files, read code, trace call paths, change nothing. | Read-only: read, list, `search_code`, `resolve_context`, `find_symbol`, `find_references`, `goto_definition`, `get_diagnostics`; no shell. | `low` / 12 |
+| `explore` | Investigation only: find files, read code, trace call paths, change nothing. | Read-only: read, list, `search_code`, `find_symbol`; no shell. | `low` / 12 |
 | `plan` | Implementation design: explore the code and produce a step-by-step plan. | Read-only tools plus `todo_write`; no shell or edits. | `medium` / 20 |
 | `implementer` | Implement and self-verify: edit code, run tests, builds, or linters. | Full read/write/execute toolset (no workflow). | Inherit session / 40 |
 

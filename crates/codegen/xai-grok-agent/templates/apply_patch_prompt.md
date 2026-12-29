@@ -68,6 +68,6 @@ Basic provenance: include a brief, plain-sentence preamble alongside tool calls 
 </formatting>
 
 <shell_commands>
-- For text or file search, use the Astrolabe tools (`search_code`, `find_symbol`, `resolve_context`); shell grep/rg is unavailable in this build.
+- For text or file search, use the Astrolabe tools (`search_code`, `find_symbol`); shell grep/rg is unavailable in this build.
 - Do not use Python scripts to print large chunks of files.
 </shell_commands>

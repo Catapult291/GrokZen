@@ -31,7 +31,7 @@ use crate::types::resources::{
 use crate::types::tool::{ToolKind, ToolNamespace};
 use crate::types::tool_metadata::{ToolMetadata, resolve_cwd, shared_resources};
 
-pub const SEARCH_CODE_DESC: &str = r#"Exhaustive literal/regex search over the indexed workspace. Hits include the enclosing function/type body — often no read_file needed. Limit paths/file types with glob. Wide results summarize per file; page with offset; aggregate for counts. Respects .gitignore and the workspace read policy. Newlines unsupported — read the file or search each line. Outside root: use read_file. Code-map: resolve_context; call sites: find_references."#;
+pub const SEARCH_CODE_DESC: &str = r#"Exhaustive literal/regex search over the indexed workspace. Hits include the enclosing function/type body — often no read_file needed. Limit paths/file types with glob. Wide results summarize per file; page with offset; aggregate for counts. Respects .gitignore and the workspace read policy. Newlines unsupported — read the file or search each line. Outside root: use read_file."#;
 
 pub const FIND_SYMBOL_DESC: &str = r#"Locate a symbol by name, prefix, `Class/method` path, or file outline; returns its signature and path:line. For full type information use lsp."#;
 

@@ -167,12 +167,7 @@ pub fn workspace_grok_build_toolset() -> ToolServerConfig {
     tools.push((&grok_build::WebFetchTool).into());
     tools.push((&memory::search_tool::MemorySearchImpl).into());
     tools.push((&memory::get_tool::MemoryGetImpl).into());
-    // `by_kind.lsp` is first-come: insert before the precise Astrolabe tools.
-    let lsp_at = tools
-        .iter()
-        .position(|tool| xai_grok_tools::implementations::astrolabe::is_precise_tool(&tool.id))
-        .unwrap_or(tools.len());
-    tools.insert(lsp_at, (&grok_build::LspTool).into());
+    tools.push((&grok_build::LspTool).into());
     ToolServerConfig {
         tools,
         behavior_preset: None,
@@ -264,18 +259,12 @@ fn general_purpose_toolset() -> ToolServerConfig {
 }
 fn grok_build_core_toolset() -> ToolServerConfig {
     let tools = vec![
-        // Index-layer tools come first. `by_kind.search` is first-come, so
-        // `search_code` leads (content-search templates and
-        // `${{ tools.by_kind.search }}` must name the content tool).
-        // `resolve_context` still wins task-start routing via its description.
+        // `by_kind.search` is first-come: `search_code` leads (content-search
+        // templates and `${{ tools.by_kind.search }}` must name the content
+        // tool). Only `search_code` and `find_symbol` ship from Astrolabe;
         // `grep` is removed from Grok Build.
         (&astrolabe::SearchCodeTool).into(),
-        (&astrolabe::ResolveContextTool).into(),
         (&astrolabe::FindSymbolTool).into(),
-        (&astrolabe::GetLanguagesTool).into(),
-        (&astrolabe::FindReferencesTool).into(),
-        (&astrolabe::GotoDefinitionTool).into(),
-        (&astrolabe::GetDiagnosticsTool).into(),
         bash_tool_config(),
         (&grok_build::ReadFileTool).into(),
         (&grok_build::SearchReplaceTool).into(),
@@ -345,12 +334,7 @@ fn codex_toolset() -> ToolServerConfig {
             // preset, and first-come `by_kind.search` must stay on search_code
             // ahead of the codex grep tool.
             (&astrolabe::SearchCodeTool).into(),
-            (&astrolabe::ResolveContextTool).into(),
             (&astrolabe::FindSymbolTool).into(),
-            (&astrolabe::GetLanguagesTool).into(),
-            (&astrolabe::FindReferencesTool).into(),
-            (&astrolabe::GotoDefinitionTool).into(),
-            (&astrolabe::GetDiagnosticsTool).into(),
             bash_tool_config(),
             (&codex::CodexReadFileTool).into(),
             (&codex::ApplyPatchTool).into(),
@@ -374,12 +358,7 @@ fn explore_toolset() -> ToolServerConfig {
             (&grok_build::ReadFileTool).into(),
             (&grok_build::ListDirTool).into(),
             (&astrolabe::SearchCodeTool).into(),
-            (&astrolabe::ResolveContextTool).into(),
             (&astrolabe::FindSymbolTool).into(),
-            (&astrolabe::GetLanguagesTool).into(),
-            (&astrolabe::FindReferencesTool).into(),
-            (&astrolabe::GotoDefinitionTool).into(),
-            (&astrolabe::GetDiagnosticsTool).into(),
         ],
         behavior_preset: None,
     }
@@ -393,12 +372,7 @@ fn plan_toolset() -> ToolServerConfig {
             (&grok_build::ReadFileTool).into(),
             (&grok_build::ListDirTool).into(),
             (&astrolabe::SearchCodeTool).into(),
-            (&astrolabe::ResolveContextTool).into(),
             (&astrolabe::FindSymbolTool).into(),
-            (&astrolabe::GetLanguagesTool).into(),
-            (&astrolabe::FindReferencesTool).into(),
-            (&astrolabe::GotoDefinitionTool).into(),
-            (&astrolabe::GetDiagnosticsTool).into(),
             // (&grok_build::SkillTool).into(),
             (&grok_build::TodoWriteTool).into(),
             // search_replace and run_terminal_command intentionally omitted (read-only)
@@ -413,12 +387,7 @@ fn grok_build_plan_toolset() -> ToolServerConfig {
         tools: vec![
             // Standard grok-build tools
             (&astrolabe::SearchCodeTool).into(),
-            (&astrolabe::ResolveContextTool).into(),
             (&astrolabe::FindSymbolTool).into(),
-            (&astrolabe::GetLanguagesTool).into(),
-            (&astrolabe::FindReferencesTool).into(),
-            (&astrolabe::GotoDefinitionTool).into(),
-            (&astrolabe::GetDiagnosticsTool).into(),
             bash_tool_config(),
             (&grok_build::ReadFileTool).into(),
             (&grok_build::SearchReplaceTool).into(),
@@ -484,13 +453,8 @@ fn grok_build_plan_no_subagents_toolset() -> ToolServerConfig {
         tools: vec![
             // Standard grok-build tools, minus TaskTool only
             // KillTaskTool and TaskOutputTool are kept because BashTool's background mode requires them
-            (&astrolabe::ResolveContextTool).into(),
             (&astrolabe::SearchCodeTool).into(),
             (&astrolabe::FindSymbolTool).into(),
-            (&astrolabe::GetLanguagesTool).into(),
-            (&astrolabe::FindReferencesTool).into(),
-            (&astrolabe::GotoDefinitionTool).into(),
-            (&astrolabe::GetDiagnosticsTool).into(),
             bash_tool_config(),
             (&grok_build::ReadFileTool).into(),
             (&grok_build::SearchReplaceTool).into(),
@@ -511,13 +475,8 @@ fn grok_build_plan_no_subagents_toolset() -> ToolServerConfig {
 fn grok_build_ask_user_toolset() -> ToolServerConfig {
     ToolServerConfig {
         tools: vec![
-            (&astrolabe::ResolveContextTool).into(),
             (&astrolabe::SearchCodeTool).into(),
             (&astrolabe::FindSymbolTool).into(),
-            (&astrolabe::GetLanguagesTool).into(),
-            (&astrolabe::FindReferencesTool).into(),
-            (&astrolabe::GotoDefinitionTool).into(),
-            (&astrolabe::GetDiagnosticsTool).into(),
             bash_tool_config(),
             (&grok_build::ReadFileTool).into(),
             (&grok_build::SearchReplaceTool).into(),
@@ -1714,99 +1673,54 @@ mod tests {
         assert!(plan.tools.len() < gb.tools.len());
     }
     /// `grep` is removed from every Grok Build toolset; `search_code` owns the
-    /// content-search slot (`by_kind.search`) and the index tools ship in the
-    /// presets that carry skill layers — including `codex`, whose harness
-    /// still surfaces skill names that reference `search_code`.
-    /// `resolve_context` still wins task-start routing via its description, so
-    /// it need not lead the Search slot.
+    /// content-search slot (`by_kind.search`). Only `search_code` and
+    /// `find_symbol` ship from Astrolabe, including in the `codex` preset whose
+    /// harness surfaces skill names that reference `search_code`.
     #[test]
-    fn index_tools_lead_the_search_slot() {
-        let index_tools = [
-            ToolConfig::from(&astrolabe::SearchCodeTool).id,
+    fn search_code_and_find_symbol_own_astrolabe_delivery() {
+        let search = ToolConfig::from(&astrolabe::SearchCodeTool).id;
+        let find_symbol = ToolConfig::from(&astrolabe::FindSymbolTool).id;
+        let removed = [
             ToolConfig::from(&astrolabe::ResolveContextTool).id,
-            ToolConfig::from(&astrolabe::FindSymbolTool).id,
             ToolConfig::from(&astrolabe::GetLanguagesTool).id,
+            ToolConfig::from(&astrolabe::FindReferencesTool).id,
+            ToolConfig::from(&astrolabe::GotoDefinitionTool).id,
+            ToolConfig::from(&astrolabe::GetDiagnosticsTool).id,
+            "GrokBuild:grep".to_string(),
         ];
-        let grep_id = "GrokBuild:grep";
         let position = |cfg: &ToolServerConfig, id: &str| cfg.tools.iter().position(|t| t.id == id);
         for (label, cfg) in [
             ("grok-build", default_grok_build_toolset()),
             ("grok-build-plan", grok_build_plan_toolset()),
             ("general-purpose", general_purpose_toolset()),
             ("workspace grok-build", workspace_grok_build_toolset()),
+            ("plan-no-subagents", grok_build_plan_no_subagents_toolset()),
+            ("ask-user", grok_build_ask_user_toolset()),
             ("codex", toolset_for_preset("codex").expect("known preset")),
-        ] {
-            for id in &index_tools {
-                assert!(
-                    position(&cfg, id).is_some(),
-                    "{label} is missing index tool `{id}`"
-                );
-            }
-            assert!(
-                position(&cfg, grep_id).is_none(),
-                "{label}: grep must not be listed"
-            );
-            let search = ToolConfig::from(&astrolabe::SearchCodeTool).id;
-            assert!(
-                position(&cfg, &search).is_some(),
-                "{label} is missing search_code"
-            );
-            // `by_kind.search` is first-come among Search-kind tools; the
-            // content-search tool must own the slot for templates.
-            let search_pos = position(&cfg, &search).expect("search_code present");
-            let resolve = ToolConfig::from(&astrolabe::ResolveContextTool).id;
-            let resolve_pos = position(&cfg, &resolve).expect("resolve_context present");
-            assert!(
-                search_pos < resolve_pos,
-                "{label}: search_code must lead resolve_context for by_kind.search"
-            );
-        }
-        for (label, cfg) in [
             ("explore", toolset_for_preset("explore").unwrap()),
             ("plan", toolset_for_preset("plan").unwrap()),
         ] {
-            for id in &index_tools {
+            let search_pos = position(&cfg, &search).expect("search_code present");
+            let symbol_pos = position(&cfg, &find_symbol).expect("find_symbol present");
+            // Both tools are Search-kind; search_code must own by_kind.search.
+            assert!(
+                search_pos < symbol_pos,
+                "{label}: search_code must lead find_symbol for by_kind.search"
+            );
+            for id in &removed {
                 assert!(
-                    position(&cfg, id).is_some(),
-                    "{label} is missing read-only index tool `{id}`"
+                    position(&cfg, id).is_none(),
+                    "{label}: `{id}` must not be listed"
                 );
             }
-            assert!(
-                position(&cfg, grep_id).is_none(),
-                "{label}: grep must not be listed"
-            );
-            let search = ToolConfig::from(&astrolabe::SearchCodeTool).id;
-            let search_pos = position(&cfg, &search).expect("search_code present");
-            let resolve = ToolConfig::from(&astrolabe::ResolveContextTool).id;
-            let resolve_pos = position(&cfg, &resolve).expect("resolve_context present");
-            assert!(
-                search_pos < resolve_pos,
-                "{label}: search_code must lead resolve_context for by_kind.search"
-            );
         }
+        assert!(position(&workspace_grok_build_toolset(), "GrokBuild:lsp").is_some());
         // The concise preset keeps only `search_code`.
         let concise = toolset_for_preset("grok-build-concise").unwrap();
-        let concise_search = ToolConfig::from(&astrolabe::SearchCodeTool).id;
-        assert!(position(&concise, &concise_search).is_some());
-        assert!(position(&concise, grep_id).is_none());
-    }
-    /// `by_kind.lsp` is first-come; the generic `lsp` tool owns that slot and
-    /// the precise Astrolabe tools follow it.
-    #[test]
-    fn lsp_keeps_the_lsp_slot_ahead_of_the_precise_tools() {
-        let workspace = workspace_grok_build_toolset();
-        let lsp_at = workspace
-            .tools
-            .iter()
-            .position(|tool| tool.id == "GrokBuild:lsp")
-            .expect("workspace toolset lists lsp");
-        for id in xai_grok_tools::implementations::astrolabe::PRECISE_TOOL_IDS {
-            let at = workspace
-                .tools
-                .iter()
-                .position(|tool| tool.id == id)
-                .unwrap_or_else(|| panic!("workspace toolset is missing `{id}`"));
-            assert!(lsp_at < at, "lsp must precede `{id}`");
+        assert!(position(&concise, &search).is_some());
+        assert!(position(&concise, &find_symbol).is_none());
+        for id in &removed {
+            assert!(position(&concise, id).is_none());
         }
     }
 

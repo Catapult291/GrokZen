@@ -31,7 +31,7 @@ $p=Join-Path $env:TEMP ('grok-zh-install-'+[guid]::NewGuid().ToString('N')+'.ps1
 
 ## 独立功能
 
-- **Astrolabe 语义索引引擎**：进程内代码索引，`search_code` / `find_symbol` / `resolve_context` 等 7 个检索工具替代内置 grep
+- **Astrolabe 语义索引引擎**：进程内代码索引，`search_code` / `find_symbol` 两个检索工具替代内置 grep
 - **codemode 元工具**：QuickJS 沙盒编排 MCP 工具调用，中间结果不进主上下文；MCP 工具按 direct / deferred / codemode_only / hidden 四档暴露
 - **安全删除机制**：Windows 删除统一走 safe-delete 校验通道，拦截盘根、系统目录、格式化等不可恢复操作
 - **子代理强化**：内置 explore / plan / implementer 类型路由，支持并行 fan-out、worktree 隔离收尾与结构化输出
